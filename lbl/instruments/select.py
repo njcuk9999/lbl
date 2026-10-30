@@ -29,6 +29,7 @@ from lbl.instruments import espresso
 from lbl.instruments import harps
 from lbl.instruments import harpsn
 from lbl.instruments import sophie
+from lbl.instruments import espadons
 from lbl.instruments import nirps
 from lbl.instruments import spirou
 from lbl.instruments import maroonx
@@ -59,9 +60,10 @@ InstrumentsType = Union[default.Instrument,
                         harpsn.HarpsN_ORIG, harpsn.HarpsN_ESO, harpsn.HarpsN_ESSP,
                         maroonx.MaroonX,
                         sophie.Sophie,
-                        coralie.Coralie,
+                        coralie.Coralie, coralie.Coralie_DACE,
                         expres.Expres, expres.Expres_ESSP,
                         neid.Neid_ESSP,
+                        espadons.Espadons,
                         generic.Generic]
 InstrumentsList = (default.Instrument,
                    spirou.Spirou, spirou.SpirouCADC,
@@ -73,9 +75,10 @@ InstrumentsList = (default.Instrument,
                    harpsn.HarpsN_ORIG, harpsn.HarpsN_ESO, harpsn.HarpsN_ESSP,
                    maroonx.MaroonXRed, maroonx.MaroonXBlue,
                    sophie.Sophie,
-                   coralie.Coralie,
+                   coralie.Coralie, coralie.Coralie_DACE,
                    expres.Expres, expres.Expres_ESSP,
                    neid.Neid_ESSP,
+                   espadons.Espadons,
                    generic.Generic)
 
 # Add all the instrument + source combinations and link them to instrument
@@ -112,11 +115,14 @@ InstDict['SOPHIE'] = dict()
 InstDict['SOPHIE']['None'] = sophie.Sophie
 InstDict['CORALIE'] = dict()
 InstDict['CORALIE']['None'] = coralie.Coralie
+InstDict['CORALIE']['DACE'] = coralie.Coralie_DACE
 InstDict['EXPRES'] = dict()
 InstDict['EXPRES']['ORIG'] = expres.Expres
 InstDict['EXPRES']['ESSP'] = expres.Expres_ESSP
 InstDict['NEID'] = dict()
 InstDict['NEID']['ESSP'] = neid.Neid_ESSP
+InstDict['ESPADONS'] = dict()
+InstDict['ESPADONS']['CADC'] = espadons.Espadons
 InstDict['Generic'] = dict()
 InstDict['Generic']['None'] = generic.Generic
 
@@ -225,17 +231,16 @@ def parse_args(argnames: List[str], kwargs: Dict[str, Any],
             with open(config_file, 'r') as yfile:
                 yaml_inputs = yaml.load(yfile, yaml.FullLoader)
             # add these inputs to inputs
-            for argname in yaml_inputs:
-                # upper case argument
-                argname = argname.upper()
+            for yaml_key, value in yaml_inputs.items():
+                # upper case argument (the value is read with the yaml's key)
+                argname = str(yaml_key).upper()
                 # make sure these are in default_values
                 if argname not in list(default_values.keys()):
                     emsg = 'Yaml Argument "{0}" is invalid'
                     raise LblException(emsg.format(argname))
                 # skip Nones
-                if yaml_inputs[argname] not in [None, 'None']:
-                    inputs.set(argname, yaml_inputs[argname],
-                               source=func_name + '[YAML]')
+                if value not in [None, 'None']:
+                    inputs.set(argname, value, source=func_name + '[YAML]')
     # -------------------------------------------------------------------------
     # storage of command line arguments
     inputs.set('USER_KWARGS', value=[], source=func_name)
@@ -320,13 +325,14 @@ def load_instrument(args: ParamDict,
     if instrument in InstDict:
         # get the instrument dict
         source_dict = InstDict[instrument]
-        # None should only be in there if there are no data sources
-        if 'None' in source_dict.keys():
-            inst_class = source_dict['None']
-        # use the data source to get instance
-        elif data_source in source_dict:
+        # use the data source to get instance (CORALIE has None, its own
+        #   DRS, and DACE)
+        if data_source in source_dict:
             # get the instance from the source dictionary
             inst_class = source_dict[data_source]
+        # None otherwise: an instrument of one source takes any
+        elif 'None' in source_dict.keys():
+            inst_class = source_dict['None']
         else:
             emsg = 'Data source "{0}" invalid'
             eargs = [data_source]
@@ -398,6 +404,10 @@ def make_all_directories(inst: Union[InstrumentsType],
     plot_dir = io.make_dir(data_dir, 'plots', 'Plot')
     # make the model directory
     model_dir = io.make_dir(data_dir, 'models', 'Model')
+    # its files in their subfolders (io.MODEL_SUBDIRS), those of a models/
+    #   laid out by an older LBL moved there
+    io.sort_models(model_dir, inst.params['INSTRUMENT'],
+                   inst.params['DATA_SOURCE'])
     # -------------------------------------------------------------------------
     # make sure we have all the model files
     inst.get_model_files(model_dir, inst.params['MODEL_REPO_URL'],

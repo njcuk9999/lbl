@@ -17,6 +17,7 @@ import numpy as np
 from lbl.core import base
 from lbl.core import base_classes
 from lbl.core import io
+from lbl.core import provenance
 from lbl.core import math as mp
 from lbl.instruments import select
 from lbl.resources import lbl_misc
@@ -48,6 +49,8 @@ ARGS_MASK = [  # core
     'PLOT', 'PLOT_MASK_CCF',
     # other
     'OVERWRITE', 'VERBOSE', 'PROGRAM', 'MASK_FILE',
+    # mask lines at the significant extrema of the template
+    'MASK_SIGNIFICANT_EDGES', 'MASK_EDGE_NSIG', 'MASK_EDGE_NOISE_FACTOR',
 ]
 
 DESCRIPTION_MASK = 'Use this code to calculate the LBL mask'
@@ -135,15 +138,31 @@ def __main__(inst: InstrumentsType, **kwargs):
     # -------------------------------------------------------------------------
     # Step 3: Check if mask exists
     # -------------------------------------------------------------------------
-    if os.path.exists(mask_file) and not inst.params['OVERWRITE']:
+    # the token of the template the mask is made from, by its content
+    #   (provenance): a mask of LBL's mask folder made from another template
+    #   is made again. One made before tokens existed is kept unless the
+    #   template is newer than it, and is given its token. A mask from
+    #   elsewhere (MASK_FILE) is the user's, and kept
+    inputs_token = provenance.token([template_file], content=True)
+    exists = os.path.exists(mask_file)
+    own = os.path.samefile(os.path.dirname(os.path.abspath(mask_file)),
+                           mask_dir) if exists else True
+    if exists and own and provenance.recorded(mask_file) is None and \
+            not provenance.older_than(mask_file, [template_file]):
+        provenance.record(mask_file, inputs_token, 1)
+    current = not own or provenance.is_current(mask_file, inputs_token)
+    if exists and current and not inst.params['OVERWRITE']:
         # log that mask exist
         msg = 'Mask {0} exists. Skipping mask creation. '
         log.warning(msg.format(mask_file))
         log.warning('Set --overwrite to recalculate mask')
         # return here
         return locals()
-    elif os.path.exists(mask_file) and inst.params['OVERWRITE']:
+    elif exists and inst.params['OVERWRITE']:
         log.general(f'--overwrite=True. Recalculating mask {mask_file}')
+    elif exists:
+        log.general(f'Mask {mask_file} was made from another template than '
+                    f'{template_file}. Calculating mask.')
     else:
         log.general(f'Could not find {mask_file}. Calculating mask.')
     # -------------------------------------------------------------------------
@@ -184,7 +203,7 @@ def __main__(inst: InstrumentsType, **kwargs):
     if not flag_calib:
         # work out the systemic velocity in km/s
         sys_vel = general.mask_systemic_velocity(inst, line_table, m_wavemap,
-                                                 m_spectrum)
+                                                 m_spectrum, template_table)
         # update line_table for the systemic velocity
         line_table['ll_mask_s'] = mp.doppler_shift(line_table['ll_mask_s'],
                                                    1000 * sys_vel)
@@ -193,15 +212,20 @@ def __main__(inst: InstrumentsType, **kwargs):
     else:
         sys_vel = 0.0
     # -------------------------------------------------------------------------
-    # remove lines that have a weight that is suscpiciously large
-    #   (not for the significant extrema: they are already significant, and
-    #   this cut removes the strongest lines of the star, whose second
-    #   derivative is the largest of all)
-    if not significant_edges:
-        med_weight = np.nanmedian(np.abs(line_table['w_mask']))
-        weight_nsig = np.abs(line_table['w_mask']) < 10 * med_weight
-        # cut down the line table
-        line_table = line_table[weight_nsig]
+    # remove lines whose weight is excessive: more than 10 times the median
+    #   for the lines between maxima, 50 times for the significant extrema
+    #   (at 10 the cut would take the strongest lines of the star, whose
+    #   second derivative is the largest of all; beyond 50 a weight is a
+    #   spike of the template, at its noisy ends)
+    line_table, n_cut, limit = general.cut_excessive_weights(
+        line_table, significant_edges)
+    if n_cut:
+        msg = ('{0} line(s) of excessive weight cut from the mask (above '
+               '{1:.3g}, {2:.0f} times the median)')
+        log.general(msg.format(n_cut, limit,
+                               general.MASK_WEIGHT_MAX_SIGNIFICANT
+                               if significant_edges
+                               else general.MASK_WEIGHT_MAX))
     # -------------------------------------------------------------------------
     # Step 7: Write masks to file
     # -------------------------------------------------------------------------
@@ -214,6 +238,9 @@ def __main__(inst: InstrumentsType, **kwargs):
     # write mask to file
     inst.write_mask(mask_file, line_table, pos_mask, neg_mask, sys_vel,
                     template_hdr)
+    # and what it was made from (provenance)
+    if own:
+        provenance.record(mask_file, inputs_token, 1)
 
     # -------------------------------------------------------------------------
     # Step 8: Remove ref table for this mask (we must re-write it)

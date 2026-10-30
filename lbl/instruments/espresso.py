@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """
-SPIRou instrument class here: instrument specific settings
+ESPRESSO instrument class here: instrument specific settings
 
 Created on 2021-05-27
 
@@ -37,7 +37,7 @@ log = io.log
 
 
 # =============================================================================
-# Define Spirou class
+# Define ESPRESSO class
 # =============================================================================
 class Espresso(Instrument):
     def __init__(self, params: base_classes.ParamDict,
@@ -48,6 +48,8 @@ class Espresso(Instrument):
         self.default_template_name = 'LBL_Template_{0}_espresso.fits'
         self.default_mask_name = 'LBL_Mask_{obj}_{mtype}_espresso.fits'
         self.default_sample_wave_name = 'sample_wave_grid_espresso.fits'
+        # pixels along an order (S2D files)
+        self.npixel = 9111
         # define wave limits in nm
         self.wavemin = 377.189
         self.wavemax = 790.788
@@ -63,7 +65,7 @@ class Espresso(Instrument):
     # -------------------------------------------------------------------------
     def param_override(self):
         """
-        Parameter override for SPIRou parameters
+        Parameter override for ESPRESSO parameters
         (update default params)
 
         :return: None - updates self.params
@@ -92,6 +94,16 @@ class Espresso(Instrument):
         self.param_set('HP_WIDTH', 256, source=func_name)
         # approximate mean resolution in lambda/dlambda
         self.param_set('APPROX_RESOLUTION', 140000, source=func_name)
+        # the S2D, read through this class (fibre A, the science)
+        self.param_set('PCA2D_INPUT_FORMAT', 's2d', source=func_name)
+        self.param_set('PCA2D_INPUT_PATTERN', '*_S2D_A.fits', source=func_name)
+        # the windows of the PCA2D figures (centre:width in nm): the O2 A,
+        #    B and gamma bands and water, near the middle of an order's
+        #    blaze, and the sodium D and magnesium b lines as stellar
+        #    references
+        self.param_set('PCA2D_WINDOWS', source=func_name,
+                       value=['765.25:4', '688.25:2.5', '720.0:3', '631.25:3',
+                              '589.0:1.5', '518.0:2'])
         # define the SNR cut off threshold
         # Question: Espresso value?
         self.param_set('SNR_THRESHOLD', 10, source=func_name)
@@ -115,13 +127,14 @@ class Espresso(Instrument):
         # define the number of bins used in the magic "binned wavelength" bands
         self.param_set('COMPIL_NUM_UNIFORM_WAVEBIN', 15)
         # define the first band (from get_binned_parameters) to plot (band1)
+        #    the bands are g and r
         self.param_set('COMPILE_BINNED_BAND1', 'g', source=func_name)
         # define the second band (from get_binned_parameters) to plot (band2)
         #    this is used for colour   band2 - band3
-        self.param_set('COMPILE_BINNED_BAND2', 'r', source=func_name)
+        self.param_set('COMPILE_BINNED_BAND2', 'g', source=func_name)
         # define the third band (from get_binned_parameters) to plot (band3)
         #    this is used for colour   band2 - band3
-        self.param_set('COMPILE_BINNED_BAND3', 'i', source=func_name)
+        self.param_set('COMPILE_BINNED_BAND3', 'r', source=func_name)
         # define the reference wavelength used in the slope fitting in nm
         self.param_set('COMPIL_SLOPE_REF_WAVE', 650, source=func_name)
         # define the name of the sample wave grid file (saved to the calib dir)
@@ -139,15 +152,15 @@ class Espresso(Instrument):
         self.param_set('READ_OUT_NOISE', 15, source=func_name)
         # Define the wave url for the stellar models
         self.param_set('STELLAR_WAVE_URL', source=func_name,
-                        value='ftp://phoenix.astro.physik.uni-goettingen.de/'
-                              'HiResFITS/')
+                        value='https://phoenix.astro.physik.uni-goettingen.de/'
+                              'data/HiResFITS/')
         # Define the wave file for the stellar models (using wget)
         self.param_set('STELLAR_WAVE_FILE', source=func_name,
                         value='WAVE_PHOENIX-ACES-AGSS-COND-2011.fits')
         # Define the stellar model url
         self.param_set('STELLAR_MODEL_URL', source=func_name,
-                        value='ftp://phoenix.astro.physik.uni-goettingen.de/'
-                              'HiResFITS/PHOENIX-ACES-AGSS-COND-2011/'
+                        value='https://phoenix.astro.physik.uni-goettingen.de/'
+                              'data/HiResFITS/PHOENIX-ACES-AGSS-COND-2011/'
                               '{ZSTR}{ASTR}/')
         # Define the minimum allowed SNR in a pixel to add it to the mask
         self.param_set('MASK_SNR_MIN', value=20, source=func_name)
@@ -182,11 +195,6 @@ class Espresso(Instrument):
         # Define whether to force using airmass from header
         self.param_set('TELLUCLEAN_FORCE_AIRMASS', value=True,
                         source=func_name)
-        # Define the CCF scan range in km/s
-        self.param_set('TELLUCLEAN_CCF_SCAN_RANGE', value=150,
-                        source=func_name)
-        # Define the maximum number of iterations for the tellu-cleaning loop
-        self.param_set('TELLUCLEAN_MAX_ITERATIONS', value=20, source=func_name)
         # Define the kernel width in pixels
         self.param_set('TELLUCLEAN_KERNEL_WID', value=1.4, source=func_name)
         # Define the gaussian shape (2=pure gaussian, >2=boxy)
@@ -199,30 +207,6 @@ class Espresso(Instrument):
         # Define the transmission threshold exp(-1) at which tellurics are
         #     uncorrectable
         self.param_set('TELLUCLEAN_TRANSMISSION_THRESHOLD', value=-1,
-                        source=func_name)
-        # Define the sigma cut threshold above which pixels are removed from fit
-        self.param_set('TELLUCLEAN_SIGMA_THRESHOLD', value=10,
-                        source=func_name)
-        # Define whether to recenter the CCF on the first iteration
-        self.param_set('TELLUCLEAN_RECENTER_CCF', value=False,
-                        source=func_name)
-        # Define whether to recenter the CCF of others on the first iteration
-        self.param_set('TELLUCLEAN_RECENTER_CCF_FIT_OTHERS', value=True,
-                        source=func_name)
-        # Define the default water absorption to use
-        self.param_set('TELLUCLEAN_DEFAULT_WATER_ABSO', value=5.0,
-                        source=func_name)
-        # Define the lower limit on valid exponent of water absorbers
-        self.param_set('TELLUCLEAN_WATER_BOUNDS_LOWER', value=0.05,
-                        source=func_name)
-        # Define the upper limit on valid exponent of water absorbers
-        self.param_set('TELLUCLEAN_WATER_BOUNDS_UPPER', value=15,
-                        source=func_name)
-        # Define the lower limit on valid exponent of other absorbers
-        self.param_set('TELLUCLEAN_OTHERS_BOUNDS_LOWER', value=0.05,
-                        source=func_name)
-        # Define the upper limit on valid exponent of other absorbers
-        self.param_set('TELLUCLEAN_OTHERS_BOUNDS_UPPER', value=15,
                         source=func_name)
         # ---------------------------------------------------------------------
         # Parameters for the template construction
@@ -242,7 +226,7 @@ class Espresso(Instrument):
         self.param_set('KW_MID_EXP_TIME', 'HIERARCH ESO QC BJD',
                         source=func_name)
         # define the start time of the observation
-        self.param_set('KW_MJDATE', 'HIERARCH ESO QC BJD', source=func_name)
+        self.param_set('KW_MJDATE', 'MJD-OBS', source=func_name)
         # define snr keyword
         self.param_set('KW_SNR', 'HIERARCH ESO QC ORDER100 SNR',
                         source=func_name)
@@ -252,8 +236,7 @@ class Espresso(Instrument):
         self.param_set('KW_BLAZE_FILE', 'HIERARCH ESO PRO REC1 CAL20 NAME',
                         source=func_name)
         # define the exposure time of the observation
-        self.param_set('KW_EXPTIME', 'HIERARCH ESO QC BJD',
-                        source=func_name)
+        self.param_set('KW_EXPTIME', 'EXPTIME', source=func_name)
         # define the airmass of the observation
         self.param_set('KW_AIRMASS',
                         ['HIERARCH ESO TEL1 AIRM START',
@@ -261,6 +244,32 @@ class Espresso(Instrument):
                          'HIERARCH ESO TEL3 AIRM START',
                          'HIERARCH ESO TEL4 AIRM START'],
                         source=func_name)
+        # define the airmass at the end of the observation
+        self.param_set('KW_AIRMASS_END', source=func_name,
+                       value=['HIERARCH ESO TEL1 AIRM END',
+                              'HIERARCH ESO TEL2 AIRM END',
+                              'HIERARCH ESO TEL3 AIRM END',
+                              'HIERARCH ESO TEL4 AIRM END'])
+        # define the seeing during the observation [arcsec]
+        self.param_set('KW_SEEING', source=func_name,
+                       value=['HIERARCH ESO TEL1 AMBI FWHM START',
+                              'HIERARCH ESO TEL2 AMBI FWHM START',
+                              'HIERARCH ESO TEL3 AMBI FWHM START',
+                              'HIERARCH ESO TEL4 AMBI FWHM START'])
+        # define the relative humidity during the observation
+        self.param_set('KW_HUMIDITY', source=func_name,
+                       value=['HIERARCH ESO TEL1 AMBI RHUM',
+                              'HIERARCH ESO TEL2 AMBI RHUM',
+                              'HIERARCH ESO TEL3 AMBI RHUM',
+                              'HIERARCH ESO TEL4 AMBI RHUM'])
+        # define the elevation of the Sun during the observation
+        self.param_set('KW_SUN_ELEVATION', None, source=func_name)
+        # define the instrument mode of the observation
+        self.param_set('KW_DRS_MODE', 'HIERARCH ESO INS MODE',
+                       source=func_name)
+        # define the largest BERV of the target over the year
+        self.param_set('KW_BERVMAX', 'HIERARCH ESO QC BERVMAX',
+                       source=func_name)
         # define the human date of the observation
         self.param_set('KW_DATE', 'DATE', source=func_name)
         # define the tau_h20 of the observation
@@ -527,10 +536,9 @@ class Espresso(Instrument):
             blaze_file = sci_hdr.find_hkey(self.params['KW_BLAZE_FILE_WILDF'],
                                            self.params['KW_BLAZE_FILE_WILDM'],
                                            self.params['KW_BLAZE_FILE_WILDV'])
-        # construct absolute path
-        abspath = os.path.join(calib_directory, blaze_file)
-        # check that this file exists
-        io.check_file_exists(abspath, 'blaze')
+        # construct absolute path: the blaze the header names, else the
+        #   default blaze of the setup (Instrument.blaze_path)
+        abspath = self.blaze_path(calib_directory, blaze_file)
         # read blaze file (data and header)
         blaze = io.load_fits(abspath, kind='blaze fits file')
         # load wave (we have to modify the blaze)
@@ -637,6 +645,30 @@ class Espresso(Instrument):
         # return an empty list and bad_hdr_key = None
         return [], None
 
+    def get_berv_transmission(self, sci_hdr: io.LBLHeader) -> float:
+        """
+        The BERV the telluric transmission must be shifted by, in m/s.
+
+        This class is handed a wave solution that is ALREADY barycentric, so
+        its get_berv returns zero: nothing is left to apply to reach the
+        star's frame. But TAPAS describes the atmosphere, which sat in the
+        observer frame, and the atmosphere did move by the header's BERV.
+
+        Without this shift the model does not correlate with the telluric
+        lines of the spectrum (in the O2 B band, for example), and the
+        residual offset tracks the BERV with a slope of -1; with it, the
+        correlation is close to 1 and the slope 0.
+
+        :param sci_hdr: io.LBLHeader, the science header
+
+        :return: float, the velocity in m/s
+        """
+        hdr_key = self.params['KW_BERV']
+        try:
+            return float(sci_hdr.get_hkey(hdr_key, dtype=float)) * 1000
+        except Exception:
+            return 0.0
+
     def get_berv(self, sci_hdr: io.LBLHeader) -> float:
         """
         Get the Barycenteric correction for the RV in m/s
@@ -695,7 +727,7 @@ class Espresso(Instrument):
         # these are defined in params
         drs_keys = ['KW_MJDATE', 'KW_MID_EXP_TIME', 'KW_EXPTIME',
                     'KW_AIRMASS', 'KW_DATE', 'KW_BERV', 'KW_DPRTYPE',
-                    'KW_TAU_H2O', 'KW_TAU_OTHERS' 'KW_NITERATIONS',
+                    'KW_TAU_H2O', 'KW_TAU_OTHERS', 'KW_NITERATIONS',
                     'KW_RESET_RV',
                     'KW_SYSTEMIC_VELO', 'KW_WAVEFILE', 'KW_OBJNAME',
                     'KW_EXT_SNR', 'KW_BJD', 'KW_CCF_EW']
@@ -789,9 +821,9 @@ class Espresso(Instrument):
         """
         # get mjdate key
         kw_mjdate = self.params['KW_MJDATE']
-        # get mjdate
-        mjdate = header.get_hkey(kw_mjdate, dtype=float)
-        # convert to plot date and take off JD?
+        # get mjdate: the key may hold a BJD
+        mjdate = self.to_mjd(header.get_hkey(kw_mjdate, dtype=float))
+        # convert to plot date
         plot_date = Time(mjdate, format='mjd').plot_date
         # return float plot date
         return float(plot_date)
@@ -815,12 +847,8 @@ class Espresso(Instrument):
         bout = astro.choose_bands(astro.bands, self.wavemin, self.wavemax)
         bands, blue_end, red_end, use_regions = bout
         # ---------------------------------------------------------------------
-        # define the region names (suffices)
-        region_names = ['', '_0-2044', '_2044-4088']
-        # lower x pixel bin point [pixels]
-        region_low = [0, 0, 2048]
-        # upper x pixel bin point [pixels]
-        region_high = [4096, 2048, 4096]
+        # define the regions: '' and the two halves of the detector
+        region_names, region_low, region_high = self.pixel_regions()
         # ---------------------------------------------------------------------
         # return all this information (in a dictionary)
         binned = dict()

@@ -36,6 +36,10 @@ LblException = base_classes.LblException
 log = io.log
 
 
+# the blue end [nm] from which the photometric bands are chosen
+BAND_WAVEMIN = 378.06
+
+
 # =============================================================================
 # Define HARPS-N class
 # =============================================================================
@@ -51,10 +55,12 @@ class HarpsN(Instrument):
         self.default_template_name = 'LBL_Template_{0}_harpsn.fits'
         self.default_mask_name = 'LBL_Mask_{obj}_{mtype}_harpsn.fits'
         self.default_sample_wave_name = 'sample_wave_grid_harpsn.fits'
-        # define wave limits in nm
-        # TODO: check these values
-        self.wavemin = 378.060
-        self.wavemax = 691.476
+        # pixels along an order (S2D files)
+        self.npixel = 4096
+        # define wave limits in nm: real S2D files run from 387.48 to 387.55
+        #    and end at 691.06 to 691.20 (vacuum, barycentric)
+        self.wavemin = 387.515
+        self.wavemax = 691.128
         # set parameters for instrument
         self.params = params
         # override params
@@ -96,6 +102,12 @@ class HarpsN(Instrument):
         self.param_set('HP_WIDTH', 500, source=func_name)
         # approximate mean resolution in lambda/dlambda
         self.param_set('APPROX_RESOLUTION', 115000, source=func_name)
+        # the windows of the PCA2D figures (centre:width in nm): the O2 B and
+        #    gamma bands and water, near the middle of an order's blaze, and
+        #    the sodium D or magnesium b lines as stellar references
+        self.param_set('PCA2D_WINDOWS', source=func_name,
+                       value=['687.5:2.5', '630.5:2', '594.0:2.25',
+                              '650.75:2.5', '589.0:1.5', '518.0:2'])
         # define the SNR cut off threshold
         # Question: HARPS value?
         self.param_set('SNR_THRESHOLD', 8, source=func_name)
@@ -119,13 +131,14 @@ class HarpsN(Instrument):
         # define the number of bins used in the magic "binned wavelength" bands
         self.param_set('COMPIL_NUM_UNIFORM_WAVEBIN', 15)
         # define the first band (from get_binned_parameters) to plot (band1)
-        self.param_set('COMPILE_BINNED_BAND1', 'r', source=func_name)
+        #    no band lies whole in the domain: nothing to plot
+        self.param_set('COMPILE_BINNED_BAND1', None, source=func_name)
         # define the second band (from get_binned_parameters) to plot (band2)
         #    this is used for colour   band2 - band3
-        self.param_set('COMPILE_BINNED_BAND2', 'g', source=func_name)
+        self.param_set('COMPILE_BINNED_BAND2', None, source=func_name)
         # define the third band (from get_binned_parameters) to plot (band3)
         #    this is used for colour   band2 - band3
-        self.param_set('COMPILE_BINNED_BAND3', 'r', source=func_name)
+        self.param_set('COMPILE_BINNED_BAND3', None, source=func_name)
         # define the reference wavelength used in the slope fitting in nm
         self.param_set('COMPIL_SLOPE_REF_WAVE', 550, source=func_name)
         # define the name of the sample wave grid file (saved to the calib dir)
@@ -143,15 +156,15 @@ class HarpsN(Instrument):
         self.param_set('READ_OUT_NOISE', 15, source=func_name)
         # Define the wave url for the stellar models
         self.param_set('STELLAR_WAVE_URL', source=func_name,
-                        value='ftp://phoenix.astro.physik.uni-goettingen.de/'
-                              'HiResFITS/')
+                        value='https://phoenix.astro.physik.uni-goettingen.de/'
+                              'data/HiResFITS/')
         # Define the wave file for the stellar models (using wget)
         self.param_set('STELLAR_WAVE_FILE', source=func_name,
                         value='WAVE_PHOENIX-ACES-AGSS-COND-2011.fits')
         # Define the stellar model url
         self.param_set('STELLAR_MODEL_URL', source=func_name,
-                        value='ftp://phoenix.astro.physik.uni-goettingen.de/'
-                              'HiResFITS/PHOENIX-ACES-AGSS-COND-2011/'
+                        value='https://phoenix.astro.physik.uni-goettingen.de/'
+                              'data/HiResFITS/PHOENIX-ACES-AGSS-COND-2011/'
                               '{ZSTR}{ASTR}/')
         # Define the minimum allowed SNR in a pixel to add it to the mask
         self.param_set('MASK_SNR_MIN', value=5, source=func_name)
@@ -186,11 +199,6 @@ class HarpsN(Instrument):
         # Define whether to force using airmass from header
         self.param_set('TELLUCLEAN_FORCE_AIRMASS', value=False,
                         source=func_name)
-        # Define the CCF scan range in km/s
-        self.param_set('TELLUCLEAN_CCF_SCAN_RANGE', value=50,
-                        source=func_name)
-        # Define the maximum number of iterations for the tellu-cleaning loop
-        self.param_set('TELLUCLEAN_MAX_ITERATIONS', value=20, source=func_name)
         # Define the kernel width in pixels
         self.param_set('TELLUCLEAN_KERNEL_WID', value=1.4, source=func_name)
         # Define the gaussian shape (2=pure gaussian, >2=boxy)
@@ -203,30 +211,6 @@ class HarpsN(Instrument):
         # Define the transmission threshold exp(-1) at which tellurics are
         #     uncorrectable
         self.param_set('TELLUCLEAN_TRANSMISSION_THRESHOLD', value=-1,
-                        source=func_name)
-        # Define the sigma cut threshold above which pixels are removed from fit
-        self.param_set('TELLUCLEAN_SIGMA_THRESHOLD', value=10,
-                        source=func_name)
-        # Define whether to recenter the CCF on the first iteration
-        self.param_set('TELLUCLEAN_RECENTER_CCF', value=False,
-                        source=func_name)
-        # Define whether to recenter the CCF of others on the first iteration
-        self.param_set('TELLUCLEAN_RECENTER_CCF_FIT_OTHERS', value=False,
-                        source=func_name)
-        # Define the default water absorption to use
-        self.param_set('TELLUCLEAN_DEFAULT_WATER_ABSO', value=0.5,
-                        source=func_name)
-        # Define the lower limit on valid exponent of water absorbers
-        self.param_set('TELLUCLEAN_WATER_BOUNDS_LOWER', value=0.01,
-                        source=func_name)
-        # Define the upper limit on valid exponent of water absorbers
-        self.param_set('TELLUCLEAN_WATER_BOUNDS_UPPER', value=15,
-                        source=func_name)
-        # Define the lower limit on valid exponent of other absorbers
-        self.param_set('TELLUCLEAN_OTHERS_BOUNDS_LOWER', value=0.05,
-                        source=func_name)
-        # Define the upper limit on valid exponent of other absorbers
-        self.param_set('TELLUCLEAN_OTHERS_BOUNDS_UPPER', value=15,
                         source=func_name)
         # ---------------------------------------------------------------------
         # Parameters for the template construction
@@ -254,7 +238,8 @@ class HarpsN(Instrument):
         # define the key that gives the mid exposure time in MJD
         self.param_set('KW_MID_EXP_TIME', 'HIERARCH TNG DRS BJD',
                         source=func_name)
-        # define the start time of the observation
+        # define the start time of the observation (a BJD: to_mjd makes it an
+        #    MJD where one is needed)
         self.param_set('KW_MJDATE', 'HIERARCH TNG DRS BJD', source=func_name)
         # define snr keyword
         self.param_set('KW_SNR', 'HIERARCH TNG DRS SPE EXT SN47',
@@ -270,6 +255,21 @@ class HarpsN(Instrument):
         # define the airmass of the observation
         self.param_set('KW_AIRMASS', 'AIRMASS',
                         source=func_name)
+        # define the airmass at the end of the observation
+        self.param_set('KW_AIRMASS_END', 'HIERARCH TNG TEL AIRM END',
+                       source=func_name)
+        # define the seeing during the observation [arcsec]
+        self.param_set('KW_SEEING', 'HIERARCH TNG METEO FWHM',
+                       source=func_name)
+        # define the relative humidity during the observation
+        self.param_set('KW_HUMIDITY', 'HIERARCH TNG METEO HUMIDITY',
+                       source=func_name)
+        # define the elevation of the Sun during the observation
+        self.param_set('KW_SUN_ELEVATION', None, source=func_name)
+        # define the instrument mode of the observation
+        self.param_set('KW_DRS_MODE', None, source=func_name)
+        # define the largest BERV of the target over the year
+        self.param_set('KW_BERVMAX', None, source=func_name)
         # define the human date of the observation
         self.param_set('KW_DATE', 'DATE-OBS', source=func_name)
         # define the tau_h20 of the observation
@@ -638,9 +638,9 @@ class HarpsN(Instrument):
         """
         # get mjdate key
         kw_mjdate = self.params['KW_MJDATE']
-        # get mjdate
-        mjdate = header.get_hkey(kw_mjdate, dtype=float)
-        # convert to plot date and take off JD?
+        # get mjdate: the key may hold a BJD
+        mjdate = self.to_mjd(header.get_hkey(kw_mjdate, dtype=float))
+        # convert to plot date
         plot_date = Time(mjdate, format='mjd').plot_date
         # return float plot date
         return float(plot_date)
@@ -660,16 +660,14 @@ class HarpsN(Instrument):
         :return: dict, the binned dictionary
         """
         # ---------------------------------------------------------------------
-        # define regions, and blue/red band ends
-        bout = astro.choose_bands(astro.bands, self.wavemin, self.wavemax)
+        # define regions, and blue/red band ends: the g band starts 8 nm
+        #   before the first order of HARPS-N, and is measured on the part of
+        #   it that the spectrum covers
+        bout = astro.choose_bands(astro.bands, BAND_WAVEMIN, self.wavemax)
         bands, blue_end, red_end, use_regions = bout
         # ---------------------------------------------------------------------
-        # define the region names (suffices)
-        region_names = ['', '_0-2044', '_2044-4088']
-        # lower x pixel bin point [pixels]
-        region_low = [0, 0, 2048]
-        # upper x pixel bin point [pixels]
-        region_high = [4096, 2048, 4096]
+        # define the regions: '' and the two halves of the detector
+        region_names, region_low, region_high = self.pixel_regions()
         # ---------------------------------------------------------------------
         # return all this information (in a dictionary)
         binned = dict()
@@ -700,10 +698,10 @@ class HarpsN_ORIG(HarpsN):
         # extra parameters (specific to instrument)
         self.default_template_name = 'Template_{0}_HARPSN_ORIG.fits'
         self.default_sample_wave_name = 'sample_wave_grid_harpsn_orig.fits'
-        # define wave limits in nm
-        # TODO: check these values
-        self.wavemin = 378.060
-        self.wavemax = 691.476
+        # define wave limits in nm: real S2D files run from 387.48 to 387.55
+        #    and end at 691.06 to 691.20 (vacuum, barycentric)
+        self.wavemin = 387.515
+        self.wavemax = 691.128
         # set parameters for instrument
         self.params = params
         # override params
@@ -725,6 +723,9 @@ class HarpsN_ORIG(HarpsN):
         func_name = __NAME__ + '.HARPSN_ORIG.override()'
         # first run the inherited method
         super().param_override()
+        # the e2ds of the original DRS, read through this class (fibre A,
+        #    the science)
+        self.param_set('PCA2D_INPUT_PATTERN', '*e2ds_A.fits', source=func_name)
         # ---------------------------------------------------------------------
         # set parameters to update
         # ---------------------------------------------------------------------
@@ -752,7 +753,8 @@ class HarpsN_ORIG(HarpsN):
         # define the key that gives the mid exposure time in MJD
         self.param_set('KW_MID_EXP_TIME', 'HIERARCH TNG DRS BJD',
                         source=func_name)
-        # define the start time of the observation
+        # define the start time of the observation (a BJD: to_mjd makes it an
+        #    MJD where one is needed)
         self.param_set('KW_MJDATE', 'HIERARCH TNG DRS BJD', source=func_name)
         # define snr keyword
         self.param_set('KW_SNR', 'HIERARCH TNG DRS SPE EXT SN47',
@@ -826,12 +828,7 @@ class HarpsN_ORIG(HarpsN):
             sci_image, sci_hdr = self.load_science_file(science_file)
             # get wave solution for reference file
             sci_wave = self.get_wave_solution(science_file, sci_image, sci_hdr)
-            # the blaze is not expressed as a flux density but the science spectrum
-            # is. We match the two
-            gradwave = np.gradient(sci_wave, axis=1)
-            for order_num in range(blaze.shape[0]):
-                gradwave[order_num] /= np.nanmedian(gradwave[order_num])
-            blaze = blaze * gradwave
+            # an e2ds and its blaze are both per pixel: the blaze is used as it is
             # deal with normalizing per order
             if normalize:
                 # get the blaze parameters (may be instrument specific)
@@ -869,20 +866,14 @@ class HarpsN_ORIG(HarpsN):
             return np.ones_like(sci_image), True
         # get blaze file from science header
         blaze_file = sci_hdr.get_hkey(self.params['KW_BLAZE_FILE'])
-        # construct absolute path
-        abspath = os.path.join(calib_directory, blaze_file)
-        # check that this file exists
-        io.check_file_exists(abspath, 'blaze')
+        # construct absolute path: the blaze the header names, else the
+        #   default blaze of the setup (Instrument.blaze_path)
+        abspath = self.blaze_path(calib_directory, blaze_file)
         # read blaze file
         blaze = io.load_fits(abspath, kind='blaze fits file')
         # get wave solution for reference file
         sci_wave = self.get_wave_solution(science_file, sci_image, sci_hdr)
-        # the blaze is not expressed as a flux density but the science spectrum
-        # is. We match the two
-        gradwave = np.gradient(sci_wave, axis=1)
-        for order_num in range(blaze.shape[0]):
-            gradwave[order_num] /= np.nanmedian(gradwave[order_num])
-        blaze = blaze * gradwave
+        # an e2ds and its blaze are both per pixel: the blaze is used as it is
         # deal with normalizing per order
         if normalize:
             # get the blaze parameters (may be instrument specific)
@@ -982,10 +973,10 @@ class HarpsN_ESO(HarpsN):
         # extra parameters (specific to instrument)
         self.default_template_name = 'Template_{0}_HARPSN_ESO.fits'
         self.default_sample_wave_name = 'sample_wave_grid_harpsn_eso.fits'
-        # define wave limits in nm
-        # TODO: check these values
-        self.wavemin = 378.060
-        self.wavemax = 691.476
+        # define wave limits in nm: real S2D files run from 387.48 to 387.55
+        #    and end at 691.06 to 691.20 (vacuum, barycentric)
+        self.wavemin = 387.515
+        self.wavemax = 691.128
         # set parameters for instrument
         self.params = params
         # override params
@@ -1007,6 +998,18 @@ class HarpsN_ESO(HarpsN):
         func_name = __NAME__ + '.HarpsN_ESO.override()'
         # first run the inherited method
         super().param_override()
+        # the S2D of the ESO archive, read through this class (fibre A, the
+        #    science)
+        self.param_set('PCA2D_INPUT_FORMAT', 's2d', source=func_name)
+        self.param_set('PCA2D_INPUT_PATTERN', '*_S2D_A.fits', source=func_name)
+        # the S2D wavelength grid is barycentric (get_berv returns 0), so
+        #    PCA2D brings it back to the observer's frame, where the
+        #    atmosphere is fixed: the two-frame fit separates the star from
+        #    the atmosphere by the BERV. Each exposure then covers an
+        #    interval shifted by its own BERV, so a sample is kept when half
+        #    of the exposures cover it rather than all of them
+        self.param_set('PCA2D_TO_OBSERVER', True, source=func_name)
+        self.param_set('PCA2D_MASK_SHARE', 0.5, source=func_name)
         # ---------------------------------------------------------------------
         # set parameters to update
         # ---------------------------------------------------------------------
@@ -1028,7 +1031,7 @@ class HarpsN_ESO(HarpsN):
         self.param_set('KW_MID_EXP_TIME', 'HIERARCH TNG QC BJD',
                         source=func_name)
         # define the start time of the observation
-        self.param_set('KW_MJDATE', 'HIERARCH TNG QC BJD', source=func_name)
+        self.param_set('KW_MJDATE', 'MJD-OBS', source=func_name)
         # define snr keyword
         self.param_set('KW_SNR', 'HIERARCH TNG QC ORDER65 SNR',
                         source=func_name)
@@ -1050,8 +1053,7 @@ class HarpsN_ESO(HarpsN):
         # 3. The value of the header key that tells us key 1 is a blaze file
         self.param_set('KW_BLAZE_FILE_WILDV', 'BLAZE_A', source=func_name)
         # define the exposure time of the observation
-        self.param_set('KW_EXPTIME', 'HIERARCH TNG QC BJD',
-                        source=func_name)
+        self.param_set('KW_EXPTIME', 'EXPTIME', source=func_name)
         # define the airmass of the observation
         self.param_set('KW_AIRMASS', 'AIRMASS',
                         source=func_name)
@@ -1129,10 +1131,9 @@ class HarpsN_ESO(HarpsN):
             blaze_file = sci_hdr.find_hkey(self.params['KW_BLAZE_FILE_WILDF'],
                                            self.params['KW_BLAZE_FILE_WILDM'],
                                            self.params['KW_BLAZE_FILE_WILDV'])
-        # construct absolute path
-        abspath = os.path.join(calib_directory, blaze_file)
-        # check that this file exists
-        io.check_file_exists(abspath, 'blaze')
+        # construct absolute path: the blaze the header names, else the
+        #   default blaze of the setup (Instrument.blaze_path)
+        abspath = self.blaze_path(calib_directory, blaze_file)
         # read blaze file (data and header)
         blaze = io.load_fits(abspath, kind='blaze fits file')
         # load wave (we have to modify the blaze)
@@ -1165,9 +1166,6 @@ class HarpsN_ESO(HarpsN):
         """
         # get the wave centers for each order
         wave_cen = sci_wave[:, sci_wave.shape[1] // 2]
-        # espresso has 2 orders per 'true' order so have to take every other
-        #   wave element
-        wave_cen = wave_cen[::2]
         # find the 'diffraction' order for a given 'on-detector' order
         dpeak = wave_cen / (wave_cen - np.roll(wave_cen, 1))
         dfit, _ = mp.robust_polyfit(1 / wave_cen, dpeak, 1, 3)
@@ -1228,6 +1226,30 @@ class HarpsN_ESO(HarpsN):
         # return wave solution map
         return wavemap
 
+    def get_berv_transmission(self, sci_hdr: io.LBLHeader) -> float:
+        """
+        The BERV the telluric transmission must be shifted by, in m/s.
+
+        This class is handed a wave solution that is ALREADY barycentric, so
+        its get_berv returns zero: nothing is left to apply to reach the
+        star's frame. But TAPAS describes the atmosphere, which sat in the
+        observer frame, and the atmosphere did move by the header's BERV.
+
+        Without this shift the model does not correlate with the telluric
+        lines of the spectrum (in the O2 B band, for example), and the
+        residual offset tracks the BERV with a slope of -1; with it, the
+        correlation is close to 1 and the slope 0.
+
+        :param sci_hdr: io.LBLHeader, the science header
+
+        :return: float, the velocity in m/s
+        """
+        hdr_key = self.params['KW_BERV']
+        try:
+            return float(sci_hdr.get_hkey(hdr_key, dtype=float)) * 1000
+        except Exception:
+            return 0.0
+
     def get_berv(self, sci_hdr: io.LBLHeader) -> float:
         """
         Get the Barycenteric correction for the RV in m/s
@@ -1271,7 +1293,7 @@ class HarpsN_ESSP(essp.ESSP):
 
     def param_override(self):
         """
-        Parameter override for SOPHIE parameters
+        Parameter override for HARPS-N ESSP parameters
         (update default params)
 
         :return: None - updates self.params
@@ -1317,7 +1339,7 @@ class HarpsN_ESSP(essp.ESSP):
         # define the compil maximum wavelength allowed for lines [nm]
         self.param_set('COMPIL_WAVE_MAX', 700, source=func_name)
         # define the maximum pixel width allowed for lines [pixels]
-        self.param_set('COMPIL_MAX_PIXEL_WIDTH', 50, source=func_name)
+        self.param_set('COMPIL_MAX_PIXEL_WIDTH', 500, source=func_name)
         # define min likelihood of correlation with BERV
         self.param_set('COMPIL_CUT_PEARSONR', -1, source=func_name)
         # define the CCF e-width to use for FP files
@@ -1328,13 +1350,14 @@ class HarpsN_ESSP(essp.ESSP):
         # define the number of bins used in the magic "binned wavelength" bands
         self.param_set('COMPIL_NUM_UNIFORM_WAVEBIN', 15)
         # define the first band (from get_binned_parameters) to plot (band1)
-        self.param_set('COMPILE_BINNED_BAND1', 'r', source=func_name)
+        #    no band lies whole in the domain: nothing to plot
+        self.param_set('COMPILE_BINNED_BAND1', None, source=func_name)
         # define the second band (from get_binned_parameters) to plot (band2)
         #    this is used for colour   band2 - band3
-        self.param_set('COMPILE_BINNED_BAND2', 'g', source=func_name)
+        self.param_set('COMPILE_BINNED_BAND2', None, source=func_name)
         # define the third band (from get_binned_parameters) to plot (band3)
         #    this is used for colour   band2 - band3
-        self.param_set('COMPILE_BINNED_BAND3', 'r', source=func_name)
+        self.param_set('COMPILE_BINNED_BAND3', None, source=func_name)
         # define the reference wavelength used in the slope fitting in nm
         self.param_set('COMPIL_SLOPE_REF_WAVE', 550, source=func_name)
         # define the name of the sample wave grid file (saved to the calib dir)
@@ -1352,15 +1375,15 @@ class HarpsN_ESSP(essp.ESSP):
         self.param_set('READ_OUT_NOISE', 15, source=func_name)
         # Define the wave url for the stellar models
         self.param_set('STELLAR_WAVE_URL', source=func_name,
-                        value='ftp://phoenix.astro.physik.uni-goettingen.de/'
-                              'HiResFITS/')
+                        value='https://phoenix.astro.physik.uni-goettingen.de/'
+                              'data/HiResFITS/')
         # Define the wave file for the stellar models (using wget)
         self.param_set('STELLAR_WAVE_FILE', source=func_name,
                         value='WAVE_PHOENIX-ACES-AGSS-COND-2011.fits')
         # Define the stellar model url
         self.param_set('STELLAR_MODEL_URL', source=func_name,
-                        value='ftp://phoenix.astro.physik.uni-goettingen.de/'
-                              'HiResFITS/PHOENIX-ACES-AGSS-COND-2011/'
+                        value='https://phoenix.astro.physik.uni-goettingen.de/'
+                              'data/HiResFITS/PHOENIX-ACES-AGSS-COND-2011/'
                               '{ZSTR}{ASTR}/')
         # Define the minimum allowed SNR in a pixel to add it to the mask
         self.param_set('MASK_SNR_MIN', value=5, source=func_name)
@@ -1395,11 +1418,6 @@ class HarpsN_ESSP(essp.ESSP):
         # Define whether to force using airmass from header
         self.param_set('TELLUCLEAN_FORCE_AIRMASS', value=False,
                         source=func_name)
-        # Define the CCF scan range in km/s
-        self.param_set('TELLUCLEAN_CCF_SCAN_RANGE', value=50,
-                        source=func_name)
-        # Define the maximum number of iterations for the tellu-cleaning loop
-        self.param_set('TELLUCLEAN_MAX_ITERATIONS', value=20, source=func_name)
         # Define the kernel width in pixels
         self.param_set('TELLUCLEAN_KERNEL_WID', value=1.4, source=func_name)
         # Define the gaussian shape (2=pure gaussian, >2=boxy)
@@ -1412,30 +1430,6 @@ class HarpsN_ESSP(essp.ESSP):
         # Define the transmission threshold exp(-1) at which tellurics are
         #     uncorrectable
         self.param_set('TELLUCLEAN_TRANSMISSION_THRESHOLD', value=-1,
-                        source=func_name)
-        # Define the sigma cut threshold above which pixels are removed from fit
-        self.param_set('TELLUCLEAN_SIGMA_THRESHOLD', value=10,
-                        source=func_name)
-        # Define whether to recenter the CCF on the first iteration
-        self.param_set('TELLUCLEAN_RECENTER_CCF', value=False,
-                        source=func_name)
-        # Define whether to recenter the CCF of others on the first iteration
-        self.param_set('TELLUCLEAN_RECENTER_CCF_FIT_OTHERS', value=False,
-                        source=func_name)
-        # Define the default water absorption to use
-        self.param_set('TELLUCLEAN_DEFAULT_WATER_ABSO', value=0.5,
-                        source=func_name)
-        # Define the lower limit on valid exponent of water absorbers
-        self.param_set('TELLUCLEAN_WATER_BOUNDS_LOWER', value=0.01,
-                        source=func_name)
-        # Define the upper limit on valid exponent of water absorbers
-        self.param_set('TELLUCLEAN_WATER_BOUNDS_UPPER', value=15,
-                        source=func_name)
-        # Define the lower limit on valid exponent of other absorbers
-        self.param_set('TELLUCLEAN_OTHERS_BOUNDS_LOWER', value=0.05,
-                        source=func_name)
-        # Define the upper limit on valid exponent of other absorbers
-        self.param_set('TELLUCLEAN_OTHERS_BOUNDS_UPPER', value=15,
                         source=func_name)
         # ---------------------------------------------------------------------
         # Parameters for the template construction

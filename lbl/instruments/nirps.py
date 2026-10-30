@@ -103,6 +103,23 @@ class NIRPS(Instrument):
         self.param_set('HP_WIDTH', 500, source=func_name)
         # approximate mean resolution in lambda/dlambda
         self.param_set('APPROX_RESOLUTION', 80000, source=func_name)
+        # PCA2D reads the t.fits itself: they carry the telluric transmission
+        #    (Recon) and the sky emission that was subtracted (SKYCORR_SCI), which
+        #    this class does not return. The science fibre is A
+        self.param_set('PCA2D_INPUT_FORMAT', 'tfits', source=func_name)
+        self.param_set('PCA2D_TFITS_EXTENSIONS', source=func_name,
+                       value=dict(flux='FluxA', wave='WaveA',
+                                  blaze='BlazeA', recon='Recon',
+                                  sky='SKYCORR_SCI'))
+        # the files of a science folder PCA2D reads
+        self.param_set('PCA2D_INPUT_PATTERN', '*t.fits', source=func_name)
+        # several exposures are taken per visit: PCA2D coadds each night
+        self.param_set('PCA2D_NIGHTLY_STACK', True, source=func_name)
+        # the windows of the PCA2D figures (centre:width in nm): deep
+        #    tellurics (H2O, O2, CO2, CH4) near the middle of an order
+        self.param_set('PCA2D_WINDOWS', source=func_name,
+                       value=['1187.8:2', '1208.25:4', '1269.75:2',
+                              '1608.6:2', '1667.5:5', '1707.5:3'])
         # define the SNR cut off threshold
         self.param_set('SNR_THRESHOLD', 10, source=func_name)
         # define which bands to use for the clean CCF (see astro.ccf_regions)
@@ -124,13 +141,14 @@ class NIRPS(Instrument):
         # define the number of bins used in the magic "binned wavelength" bands
         self.param_set('COMPIL_NUM_UNIFORM_WAVEBIN', 25)
         # define the first band (from get_binned_parameters) to plot (band1)
-        self.param_set('COMPILE_BINNED_BAND1', 'H', source=func_name)
+        #    the bands are j and h (lower case)
+        self.param_set('COMPILE_BINNED_BAND1', 'h', source=func_name)
         # define the second band (from get_binned_parameters) to plot (band2)
         #    this is used for colour   band2 - band3
-        self.param_set('COMPILE_BINNED_BAND2', 'J', source=func_name)
+        self.param_set('COMPILE_BINNED_BAND2', 'j', source=func_name)
         # define the third band (from get_binned_parameters) to plot (band3)
         #    this is used for colour   band2 - band3
-        self.param_set('COMPILE_BINNED_BAND3', 'H', source=func_name)
+        self.param_set('COMPILE_BINNED_BAND3', 'h', source=func_name)
         # define the reference wavelength used in the slope fitting in nm
         self.param_set('COMPIL_SLOPE_REF_WAVE', 1600, source=func_name)
         # define the name of the sample wave grid file (saved to the calib dir)
@@ -146,15 +164,15 @@ class NIRPS(Instrument):
         self.param_set('READ_OUT_NOISE', 30, source=func_name)
         # Define the wave url for the stellar models
         self.param_set('STELLAR_WAVE_URL', source=func_name,
-                        value='ftp://phoenix.astro.physik.uni-goettingen.de/'
-                              'HiResFITS/')
+                        value='https://phoenix.astro.physik.uni-goettingen.de/'
+                              'data/HiResFITS/')
         # Define the wave file for the stellar models (using wget)
         self.param_set('STELLAR_WAVE_FILE', source=func_name,
                         value='WAVE_PHOENIX-ACES-AGSS-COND-2011.fits')
         # Define the stellar model url
         self.param_set('STELLAR_MODEL_URL', source=func_name,
-                        value='ftp://phoenix.astro.physik.uni-goettingen.de/'
-                              'HiResFITS/PHOENIX-ACES-AGSS-COND-2011/'
+                        value='https://phoenix.astro.physik.uni-goettingen.de/'
+                              'data/HiResFITS/PHOENIX-ACES-AGSS-COND-2011/'
                               '{ZSTR}{ASTR}/')
         # Define the minimum allowed SNR in a pixel to add it to the mask
         self.param_set('MASK_SNR_MIN', value=5, source=func_name)
@@ -218,6 +236,21 @@ class NIRPS(Instrument):
         # define the airmass of the observation
         self.param_set('KW_AIRMASS', 'HIERARCH ESO TEL AIRM START',
                         source=func_name)
+        # define the airmass at the end of the observation
+        self.param_set('KW_AIRMASS_END', 'HIERARCH ESO TEL AIRM END',
+                       source=func_name)
+        # define the seeing during the observation [arcsec]
+        self.param_set('KW_SEEING', 'HIERARCH ESO TEL AMBI FWHM START',
+                       source=func_name)
+        # define the relative humidity during the observation
+        self.param_set('KW_HUMIDITY', 'HIERARCH ESO TEL AMBI RHUM',
+                       source=func_name)
+        # define the elevation of the Sun during the observation
+        self.param_set('KW_SUN_ELEVATION', 'DRSSUNEL', source=func_name)
+        # define the instrument mode of the observation
+        self.param_set('KW_DRS_MODE', 'DRSMODE', source=func_name)
+        # define the largest BERV of the target over the year
+        self.param_set('KW_BERVMAX', 'BERVMAX', source=func_name)
         # define the human date of the observation
         self.param_set('KW_DATE', 'DATE-OBS', source=func_name)
         # define the tau_h20 of the observation
@@ -279,7 +312,10 @@ class NIRPS(Instrument):
         #    distinguish FP calibration files from FP simultaneous files
         self.param_set('KW_REF_KEY', 'DPRTYPE', source=func_name)
         # the temperature of the object
-        self.param_set('KW_TEMPERATURE', 'OBJTEMP', source=func_name)
+        # APERO writes it as OBJTEMP on the primary header and PP_TEFF on
+        #    the science extension
+        self.param_set('KW_TEMPERATURE', ['OBJTEMP', 'PP_TEFF'],
+                       source=func_name)
         # velocity of template from CCF
         self.param_set('KW_MODELVEL', 'MODELVEL', source=func_name)
 
@@ -483,10 +519,9 @@ class NIRPS(Instrument):
             return np.ones_like(sci_image), True
         # get blaze file from science header
         blaze_file = sci_hdr.get_hkey(self.params['KW_BLAZE_FILE'])
-        # construct absolute path
-        abspath = os.path.join(calib_directory, blaze_file)
-        # check that this file exists
-        io.check_file_exists(abspath, 'blaze')
+        # construct absolute path: the blaze the header names, else the
+        #   default blaze of the setup (Instrument.blaze_path)
+        abspath = self.blaze_path(calib_directory, blaze_file)
         # read blaze file (data and header)
         blaze = io.load_fits(abspath, kind='blaze fits file')
         # deal with normalizing per order
@@ -744,8 +779,8 @@ class NIRPS(Instrument):
             # -----------------------------------------------------------------
             # must check time frame (if present) for FP
             cond2, cond3 = True, True
-            # get mjdmid
-            mjdmid = sci_hdr[self.params['KW_MID_EXP_TIME']]
+            # get mjdmid: the limits are MJDs, the key may hold a BJD
+            mjdmid = self.to_mjd(sci_hdr[self.params['KW_MID_EXP_TIME']])
             # check start time for FP calibration
             if not mcond2:
                 cond2 = mjdmid >= start
@@ -954,9 +989,9 @@ class NIRPS(Instrument):
         # define the region names (suffices)
         region_names = ['', '_0-2044', '_2044-4088', '_1532-2556']
         # lower x pixel bin point [pixels]
-        region_low = [0, 0, 2044, 1532]
+        region_low = [-np.inf, 0, 2044, 1532]
         # upper x pixel bin point [pixels]
-        region_high = [4088, 2044, 4088, 2556]
+        region_high = [np.inf, 2044, 4088, 2556]
         # ---------------------------------------------------------------------
         # return all this information (in a dictionary)
         binned = dict()
@@ -1206,6 +1241,8 @@ class NIRPS_HA(NIRPS):
         super().param_override()
         # add keys here
         self.param_set('INSTRUMENT', 'NIRPS_HA', source=func_name)
+        # PCA2D keeps the exposures taken in this mode
+        self.param_set('PCA2D_DRS_MODES', ['HA'], source=func_name)
         # define the default mask url and filename
         self.param_set('DEFAULT_MASK_FILE', source=func_name,
                         value='mdwarf_nirps_ha.fits')
@@ -1235,9 +1272,9 @@ class NIRPS_HA(NIRPS):
         # define the region names (suffices)
         region_names = ['', '_0-2044', '_2044-4088', '_1532-2556']
         # lower x pixel bin point [pixels]
-        region_low = [0, 0, 2044, 1532]
+        region_low = [-np.inf, 0, 2044, 1532]
         # upper x pixel bin point [pixels]
-        region_high = [4088, 2044, 4088, 2556]
+        region_high = [np.inf, 2044, 4088, 2556]
         # ---------------------------------------------------------------------
         # return all this information (in a dictionary)
         binned = dict()
@@ -1291,6 +1328,8 @@ class NIRPS_HE(NIRPS):
         # add keys here
         # ---------------------------------------------------------------------
         self.param_set('INSTRUMENT', 'NIRPS_HE', source=func_name)
+        # PCA2D keeps the exposures taken in this mode
+        self.param_set('PCA2D_DRS_MODES', ['HE'], source=func_name)
         # define the default mask url and filename
         self.param_set('DEFAULT_MASK_FILE', source=func_name,
                         value='mdwarf_nirps_he.fits')
@@ -1320,9 +1359,9 @@ class NIRPS_HE(NIRPS):
         # define the region names (suffices)
         region_names = ['', '_0-2044', '_2044-4088', '_1532-2556']
         # lower x pixel bin point [pixels]
-        region_low = [0, 0, 2044, 1532]
+        region_low = [-np.inf, 0, 2044, 1532]
         # upper x pixel bin point [pixels]
-        region_high = [4088, 2044, 4088, 2556]
+        region_high = [np.inf, 2044, 4088, 2556]
         # ---------------------------------------------------------------------
         # return all this information (in a dictionary)
         binned = dict()
@@ -1408,11 +1447,11 @@ class NIRPS_HA_CADC(NIRPS_HA):
         if 'FLUX_EXTENSION_NAME' not in self.params:
             emsg = ('Keyword FLUX_EXTENSION_NAME must be set for '
                     '{0} mode')
-            base_classes.LblException(emsg.format(self.name))
+            raise base_classes.LblException(emsg.format(self.name))
         if self.params['FLUX_EXTENSION_NAME'] is None:
             emsg = ('Keyword FLUX_EXTENSION_NAME must be set for '
                     '{0} mode')
-            base_classes.LblException(emsg.format(self.name))
+            raise base_classes.LblException(emsg.format(self.name))
         # flux extname kind
         flux_extname = self.params['FLUX_EXTENSION_NAME']
         # full extension name
@@ -1624,11 +1663,11 @@ class NIRPS_HE_CADC(NIRPS_HE):
         if 'FLUX_EXTENSION_NAME' not in self.params:
             emsg = ('Keyword FLUX_EXTENSION_NAME must be set for '
                     '{0} mode')
-            base_classes.LblException(emsg.format(self.name))
+            raise base_classes.LblException(emsg.format(self.name))
         if self.params['FLUX_EXTENSION_NAME'] is None:
             emsg = ('Keyword FLUX_EXTENSION_NAME must be set for '
                     '{0} mode')
-            base_classes.LblException(emsg.format(self.name))
+            raise base_classes.LblException(emsg.format(self.name))
         # flux extname kind
         flux_extname = self.params['FLUX_EXTENSION_NAME']
         # full extension name
@@ -1812,6 +1851,11 @@ class NIRPS_HA_ESO(NIRPS_HA):
         func_name = __NAME__ + '.NIRPS_HA_ESO.override()'
         # first run the inherited method
         super().param_override()
+        # the S2D of the ESO archive, read through this class (fibre A, the
+        #    science)
+        self.param_set('PCA2D_INPUT_FORMAT', 's2d', source=func_name)
+        self.param_set('PCA2D_INPUT_PATTERN', '*_S2D_A.fits', source=func_name)
+        self.param_set('PCA2D_TFITS_EXTENSIONS', None, source=func_name)
         # ---------------------------------------------------------------------
         # set parameters to update
         # ---------------------------------------------------------------------
@@ -1856,6 +1900,14 @@ class NIRPS_HA_ESO(NIRPS_HA):
         # TODO: Check for NIRPS ESO
         self.param_set('KW_AIRMASS', 'HIERARCH ESO TEL AIRM START',
                         source=func_name)
+        # define the elevation of the Sun during the observation
+        self.param_set('KW_SUN_ELEVATION', None, source=func_name)
+        # define the instrument mode of the observation
+        self.param_set('KW_DRS_MODE', 'HIERARCH ESO INS MODE',
+                       source=func_name)
+        # define the largest BERV of the target over the year
+        self.param_set('KW_BERVMAX', 'HIERARCH ESO QC BERVMAX',
+                       source=func_name)
         # define the DPRTYPE of the observation
         self.param_set('KW_DPRTYPE', 'HIERARCH ESO PRO REC1 RAW1 CATG',
                         source=func_name)
@@ -1955,10 +2007,30 @@ class NIRPS_HA_ESO(NIRPS_HA):
         :return:
         """
         _ = sci_hdr
-        # ESPRESSO data is always BERV corrected from the starting point
+        # the S2D wave grid (extension 4) is already barycentric
         berv = 0.0
         # return the berv measurement (in m/s)
         return berv
+
+    def get_berv_transmission(self, sci_hdr: io.LBLHeader) -> float:
+        """
+        The BERV the telluric transmission must be shifted by, in m/s.
+
+        The wave grid of the S2D (extension 4, WAVEDATA_VAC_BARY in the ESO
+        format) is already barycentric, so get_berv returns zero; the
+        atmosphere sat in the observer frame and moved by the header's BERV.
+        This is what lbl_telluclean shifts TAPAS by, and what PCA2D takes as
+        the observer's BERV.
+
+        :param sci_hdr: io.LBLHeader, the science header
+
+        :return: float, the velocity in m/s
+        """
+        hdr_key = self.params['KW_BERV']
+        try:
+            return float(sci_hdr.get_hkey(hdr_key, dtype=float)) * 1000
+        except Exception:
+            return 0.0
 
     def populate_sci_table(self, filename: str, tdict: dict,
                            sci_hdr: io.LBLHeader, berv: float = 0.0) -> dict:
@@ -2005,7 +2077,7 @@ class NIRPS_HA_ESO(NIRPS_HA):
         # these are defined in params
         drs_keys = ['KW_MJDATE', 'KW_MID_EXP_TIME', 'KW_EXPTIME',
                     'KW_AIRMASS', 'KW_DATE', 'KW_BERV', 'KW_DPRTYPE',
-                    'KW_TAU_H2O', 'KW_TAU_OTHERS' 'KW_NITERATIONS',
+                    'KW_TAU_H2O', 'KW_TAU_OTHERS', 'KW_NITERATIONS',
                     'KW_RESET_RV',
                     'KW_SYSTEMIC_VELO', 'KW_OBJNAME',
                     'KW_EXT_SNR', 'KW_BJD', 'KW_CCF_EW']
@@ -2132,10 +2204,9 @@ class NIRPS_HA_ESO(NIRPS_HA):
                                            self.params['KW_BLAZE_FILE_WILDM'],
                                            self.params['KW_BLAZE_FILE_WILDV'])
 
-        # construct absolute path
-        abspath = os.path.join(calib_directory, blaze_file)
-        # check that this file exists
-        io.check_file_exists(abspath, 'blaze')
+        # construct absolute path: the blaze the header names, else the
+        #   default blaze of the setup (Instrument.blaze_path)
+        abspath = self.blaze_path(calib_directory, blaze_file)
         # read blaze file (data and header)
         blaze = io.load_fits(abspath, kind='blaze fits file')
         # load wave (we have to modify the blaze)
@@ -2168,9 +2239,6 @@ class NIRPS_HA_ESO(NIRPS_HA):
         """
         # get the wave centers for each order
         wave_cen = sci_wave[:, sci_wave.shape[1] // 2]
-        # espresso has 2 orders per 'true' order so have to take every other
-        #   wave element
-        wave_cen = wave_cen[::2]
         # find the 'diffraction' order for a given 'on-detector' order
         dpeak = wave_cen / (wave_cen - np.roll(wave_cen, 1))
         dfit, _ = mp.robust_polyfit(1 / wave_cen, dpeak, 1, 3)
@@ -2228,9 +2296,9 @@ class NIRPS_HA_ESO(NIRPS_HA):
         # define the region names (suffices)
         region_names = ['', '_0-2044', '_2044-4088', '_1532-2556']
         # lower x pixel bin point [pixels]
-        region_low = [0, 0, 2044, 1532]
+        region_low = [-np.inf, 0, 2044, 1532]
         # upper x pixel bin point [pixels]
-        region_high = [4088, 2044, 4088, 2556]
+        region_high = [np.inf, 2044, 4088, 2556]
         # ---------------------------------------------------------------------
         # return all this information (in a dictionary)
         binned = dict()
@@ -2280,6 +2348,11 @@ class NIRPS_HE_ESO(NIRPS_HE):
         func_name = __NAME__ + '.NIRPS_HE_ESO.param_override()'
         # first run the inherited method
         super().param_override()
+        # the S2D of the ESO archive, read through this class (fibre A, the
+        #    science)
+        self.param_set('PCA2D_INPUT_FORMAT', 's2d', source=func_name)
+        self.param_set('PCA2D_INPUT_PATTERN', '*_S2D_A.fits', source=func_name)
+        self.param_set('PCA2D_TFITS_EXTENSIONS', None, source=func_name)
         # ---------------------------------------------------------------------
         # set parameters to update
         # ---------------------------------------------------------------------
@@ -2338,6 +2411,14 @@ class NIRPS_HE_ESO(NIRPS_HE):
         # TODO: Check for NIRPS ESO
         self.param_set('KW_AIRMASS', 'HIERARCH ESO TEL AIRM START',
                         source=func_name)
+        # define the elevation of the Sun during the observation
+        self.param_set('KW_SUN_ELEVATION', None, source=func_name)
+        # define the instrument mode of the observation
+        self.param_set('KW_DRS_MODE', 'HIERARCH ESO INS MODE',
+                       source=func_name)
+        # define the largest BERV of the target over the year
+        self.param_set('KW_BERVMAX', 'HIERARCH ESO QC BERVMAX',
+                       source=func_name)
         # define the DPRTYPE of the observation
         self.param_set('KW_DPRTYPE', 'HIERARCH ESO PRO REC1 RAW1 CATG',
                         source=func_name)
@@ -2416,10 +2497,30 @@ class NIRPS_HE_ESO(NIRPS_HE):
         :return:
         """
         _ = sci_hdr
-        # ESPRESSO data is always BERV corrected from the starting point
+        # the S2D wave grid (extension 4) is already barycentric
         berv = 0.0
         # return the berv measurement (in m/s)
         return berv
+
+    def get_berv_transmission(self, sci_hdr: io.LBLHeader) -> float:
+        """
+        The BERV the telluric transmission must be shifted by, in m/s.
+
+        The wave grid of the S2D (extension 4, WAVEDATA_VAC_BARY in the ESO
+        format) is already barycentric, so get_berv returns zero; the
+        atmosphere sat in the observer frame and moved by the header's BERV.
+        This is what lbl_telluclean shifts TAPAS by, and what PCA2D takes as
+        the observer's BERV.
+
+        :param sci_hdr: io.LBLHeader, the science header
+
+        :return: float, the velocity in m/s
+        """
+        hdr_key = self.params['KW_BERV']
+        try:
+            return float(sci_hdr.get_hkey(hdr_key, dtype=float)) * 1000
+        except Exception:
+            return 0.0
 
     def populate_sci_table(self, filename: str, tdict: dict,
                            sci_hdr: io.LBLHeader, berv: float = 0.0) -> dict:
@@ -2466,7 +2567,7 @@ class NIRPS_HE_ESO(NIRPS_HE):
         # these are defined in params
         drs_keys = ['KW_MJDATE', 'KW_MID_EXP_TIME', 'KW_EXPTIME',
                     'KW_AIRMASS', 'KW_DATE', 'KW_BERV', 'KW_DPRTYPE',
-                    'KW_TAU_H2O', 'KW_TAU_OTHERS' 'KW_NITERATIONS',
+                    'KW_TAU_H2O', 'KW_TAU_OTHERS', 'KW_NITERATIONS',
                     'KW_RESET_RV',
                     'KW_SYSTEMIC_VELO', 'KW_OBJNAME',
                     'KW_EXT_SNR', 'KW_BJD', 'KW_CCF_EW']
@@ -2595,10 +2696,9 @@ class NIRPS_HE_ESO(NIRPS_HE):
             blaze_file = sci_hdr.find_hkey(self.params['KW_BLAZE_FILE_WILDF'],
                                            self.params['KW_BLAZE_FILE_WILDM'],
                                            self.params['KW_BLAZE_FILE_WILDV'])
-        # construct absolute path
-        abspath = os.path.join(calib_directory, blaze_file)
-        # check that this file exists
-        io.check_file_exists(abspath, 'blaze')
+        # construct absolute path: the blaze the header names, else the
+        #   default blaze of the setup (Instrument.blaze_path)
+        abspath = self.blaze_path(calib_directory, blaze_file)
         # read blaze file (data and header)
         blaze = io.load_fits(abspath, kind='blaze fits file')
         # load wave (we have to modify the blaze)
@@ -2631,9 +2731,6 @@ class NIRPS_HE_ESO(NIRPS_HE):
         """
         # get the wave centers for each order
         wave_cen = sci_wave[:, sci_wave.shape[1] // 2]
-        # espresso has 2 orders per 'true' order so have to take every other
-        #   wave element
-        wave_cen = wave_cen[::2]
         # find the 'diffraction' order for a given 'on-detector' order
         dpeak = wave_cen / (wave_cen - np.roll(wave_cen, 1))
         dfit, _ = mp.robust_polyfit(1 / wave_cen, dpeak, 1, 3)
@@ -2708,9 +2805,9 @@ class NIRPS_HE_ESO(NIRPS_HE):
         # define the region names (suffices)
         region_names = ['', '_0-2044', '_2044-4088', '_1532-2556']
         # lower x pixel bin point [pixels]
-        region_low = [0, 0, 2044, 1532]
+        region_low = [-np.inf, 0, 2044, 1532]
         # upper x pixel bin point [pixels]
-        region_high = [4088, 2044, 4088, 2556]
+        region_high = [np.inf, 2044, 4088, 2556]
         # ---------------------------------------------------------------------
         # return all this information (in a dictionary)
         binned = dict()

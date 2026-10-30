@@ -9,10 +9,16 @@ Created on 2021-03-15
 
 @author: cook
 """
+import contextlib
 import copy
 import fnmatch
+import functools
 import itertools
 import os
+import re
+import shutil
+import stat
+import subprocess
 import warnings
 from collections import UserDict
 from pathlib import Path
@@ -50,6 +56,77 @@ FORBIDDEN_KEYS = ['SIMPLE', 'BITPIX', 'NAXIS', 'NAXIS1', 'NAXIS2',
 # =============================================================================
 # Define classes
 # =============================================================================
+class _FrozenConf:
+    def __init__(self, conf: Any):
+        """
+        Stand-in for an astropy configuration namespace: each setting is read
+        from the real one once, then kept
+
+        :param conf: the astropy configuration namespace
+        """
+        self._conf = conf
+
+    def __getattr__(self, name: str) -> Any:
+        value = getattr(self._conf, name)
+        setattr(self, name, value)
+        return value
+
+
+@contextlib.contextmanager
+def fast_fits_config():
+    """
+    astropy.io.fits cards read their configuration (e.g.
+    conf.strip_header_whitespace) at every access to a card value, at a few
+    microseconds each: with ~1000 cards per header this is a good part of
+    reading and writing LBL files. Within this context these settings are
+    read once and kept (same values, so the same behaviour).
+    """
+    from astropy.io.fits import card as fits_card
+    real_conf = fits_card.conf
+    fits_card.conf = _FrozenConf(real_conf)
+    try:
+        yield
+    finally:
+        fits_card.conf = real_conf
+
+
+def header_set(header: fits.Header, key: str, value: Any,
+               comment: Optional[str]):
+    """
+    Same as header[key] = (value, comment) on an astropy fits.Header, but a
+    new keyword is appended with end=True, which skips astropy's O(n) index
+    update on each insertion (O(n^2) for a whole header).
+
+    The resulting header is identical: astropy only inserts a new keyword
+    before the end when the header ends with blank or commentary cards, and
+    in that case (or for commentary / existing keywords, or wildcards) we
+    fall back to header[key] = (value, comment).
+
+    :param header: fits.Header, updated in place
+    :param key: str, the keyword
+    :param value: the value
+    :param comment: str or None, the comment
+    """
+    # pylint: disable=protected-access
+    # noinspection PyProtectedMember
+    commentary = fits.Card._commentary_keywords
+    lookup = key.strip().upper().removeprefix('HIERARCH ')
+    cards = header._cards
+    fallback = lookup in commentary or lookup in header._keyword_indices
+    fallback |= ('*' in key) or ('?' in key) or ('...' in key)
+    if len(cards) > 0 and not fallback:
+        fallback = cards[-1].is_blank or cards[-1].keyword in commentary
+    if fallback:
+        header[key] = (value, comment)
+        return
+    # same value/comment handling as fits.Header.__setitem__ with a 2-tuple
+    if value is None:
+        value = fits.card.UNDEFINED
+    if comment is None:
+        comment = ''
+    header.append((key, value, comment), end=True)
+
+
 class LBLHeader(UserDict):
     def __init__(self, *arg, **kw):
         """
@@ -170,22 +247,39 @@ class LBLHeader(UserDict):
 
     @classmethod
     def from_fits(cls, header: fits.Header,
-                  filename: Optional[str] = None) -> 'LBLHeader':
+                  filename: Optional[str] = None,
+                  keys: Optional[List[str]] = None) -> 'LBLHeader':
         """
         Construct a LBLHeader from a fits file
 
         :param header: fits.Header, the loaded fits header (astro.io.FitsHeader)
         :param filename: str, the filename of the header (for error reporting)
+        :param keys: optional list of keys: only keep these (same values and
+                     comments as in the full LBLHeader, the other keys are
+                     absent)
 
         :return: LBLHeader, the header
         """
         new = cls()
+        # unique keys, in header order: header[key] of a repeated key always
+        #   returns the same (first card / commentary) value, so copying it
+        #   once gives the same result as copying it at every occurrence
+        #   (a deepcopy of a commentary value copies the whole header)
+        keys_all = list(dict.fromkeys(header))
+        if keys is None:
+            keys = keys_all
+        else:
+            # keys as they are looked up (with or without 'HIERARCH ')
+            wanted = set(keys)
+            wanted |= set(key[len('HIERARCH '):] for key in keys
+                          if key.startswith('HIERARCH '))
+            keys = [key for key in keys_all if key in wanted]
         # loop around keys and add them to the header dictionary
-        for key in header:
+        for key in keys:
             new[key] = copy.deepcopy(header[key])
         # add comments
         new.comments = dict()
-        for key in header:
+        for key in keys:
             new.comments[key] = copy.deepcopy(header.comments[key])
         # set filename
         new.filename = filename
@@ -215,7 +309,7 @@ class LBLHeader(UserDict):
             if key in ['COMMENT', 'HISTORY']:
                 continue
             # Add key to dictionary
-            header[outkey] = (self.data[key], self.comments[key])
+            header_set(header, outkey, self.data[key], self.comments[key])
         # return header
         return header
 
@@ -319,7 +413,7 @@ class LBLHeader(UserDict):
             drskey = ''
             for key_it in key:
                 if key_it in self.data:
-                    if self.data[key_it] != ['None', '', None]:
+                    if self.data[key_it] not in ['None', '', None]:
                         drskey = key_it
                         break
                 if key_it[len('HIERARCH '):] in self.data:
@@ -448,6 +542,90 @@ class LBLHeader(UserDict):
 # =============================================================================
 # Define functions
 # =============================================================================
+def _writable_and_again(function, path: str, exc: BaseException):
+    """shutil.rmtree's onexc: an entry refused for its read-only attribute
+    (Windows does not delete a read-only file) is made writable and removed
+    again; any other failure is raised."""
+    if isinstance(exc, PermissionError) and os.path.lexists(path) \
+            and not os.path.islink(path):
+        os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+        function(path)
+    else:
+        raise exc
+
+
+def remove_path(path: str) -> None:
+    """
+    Remove a file, a link (never what it points to) or a folder and all it
+    holds, read-only files included: Windows refuses to delete a file with
+    the read-only attribute, which a copied spectrum can carry from its
+    original.
+
+    :param path: str, what to remove
+
+    :return: None
+    """
+    if os.path.islink(path):
+        # a link to a folder is removed as a folder on Windows
+        if os.name == 'nt' and os.path.isdir(path):
+            os.rmdir(path)
+        else:
+            os.remove(path)
+    elif os.path.isdir(path):
+        shutil.rmtree(path, onexc=_writable_and_again)
+    else:
+        try:
+            os.remove(path)
+        except PermissionError:
+            os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+            os.remove(path)
+
+
+@functools.lru_cache(maxsize=1)
+def find_pdflatex() -> Optional[str]:
+    """
+    The pdflatex the reports are compiled with, or None.
+
+    Tried in order: the LBL_PDFLATEX environment variable (the full path of
+    the binary, for a TeX distribution that is not on the PATH); the PATH;
+    and, outside Windows, the PATH of the user's login shell. A program
+    started from a desktop launcher rather than from a terminal does not
+    inherit what the shell's start-up files add to the PATH, which is where
+    TeX distributions usually put themselves; asking the shell finds the
+    same pdflatex as a terminal would, without assuming any install folder.
+    On Windows the TeX installers put pdflatex on the system PATH.
+
+    :return: str or None, the path of pdflatex
+    """
+    asked = os.environ.get('LBL_PDFLATEX')
+    if asked:
+        path = shutil.which(asked) or (asked if os.path.isfile(asked)
+                                       else None)
+        if path:
+            return path
+    found = shutil.which('pdflatex')
+    if found or os.name == 'nt':
+        return found
+    shell = (os.environ.get('SHELL') or shutil.which('zsh')
+             or shutil.which('bash') or shutil.which('sh'))
+    if not shell:
+        return None
+    # a login shell first; an interactive one too, for a PATH set in the
+    #   files only interactive shells read
+    for flags in (['-l', '-c'], ['-l', '-i', '-c']):
+        try:
+            out = subprocess.run([shell] + flags + ['command -v pdflatex'],
+                                 capture_output=True, text=True, timeout=15,
+                                 stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        for line in reversed(out.stdout.splitlines()):
+            line = line.strip()
+            if line and os.path.isfile(line) and os.access(line, os.X_OK):
+                return line
+    return None
+
+
 def check_file_exists(filename: str, fkind: Optional[str] = None,
                       required: bool = True) -> bool:
     """
@@ -463,9 +641,10 @@ def check_file_exists(filename: str, fkind: Optional[str] = None,
     elif required:
         if fkind is not None:
             emsg = '{0} file {1} cannot be found'
+            eargs = [fkind.capitalize(), filename]
         else:
             emsg = 'File {1} cannot be found'
-        eargs = [fkind.capitalize(), filename]
+            eargs = [None, filename]
         raise LblException(emsg.format(*eargs))
     else:
         return False
@@ -526,20 +705,112 @@ def make_dir(path: str, directory: str, kind: str,
     # else try to create directory
     else:
         try:
-            # make directory path
-            if subdir is None:
-                abspath.mkdir()
-            elif abspath.parent.exists():
-                abspath.mkdir()
-            else:
-                abspath.parent.mkdir()
-                abspath.mkdir()
+            # make directory path. exist_ok: another run started at the same
+            #   moment in the same DATA_DIR (a queue of wraps) may have made
+            #   it since the check above; that is not an error (it stopped
+            #   every run but the first with FileExistsError)
+            if subdir is not None:
+                abspath.parent.mkdir(exist_ok=True)
+            abspath.mkdir(exist_ok=True)
             # return absolute path directory
             return str(abspath)
         except Exception as e:
             emsg = 'Cannot create {0} directory. Path={1} \n\t{2}: {3}'
             eargs = [kind, str(abspath), type(e), str(e)]
             raise LblException(emsg.format(*eargs))
+
+
+#: the subfolders of DATA_DIR/models, by what they hold. The others are
+#:   named by instrument and DATA_SOURCE: template_<INSTRUMENT>_<SOURCE>
+#:   (the vetted templates, lbl.core.vetted) and pca2d_<INSTRUMENT>_<SOURCE>
+#:   (the PCA2D observer bases one keeps, lbl.pca2d.basis)
+MODEL_SUBDIRS = dict(phoenix='stellar models (PHOENIX)',
+                     tellurics='the TAPAS model (tapas_lbl.fits)',
+                     resproj='RESPROJ tables (temperature gradients, PCA2D'
+                             ' star components)',
+                     masks='default masks',
+                     **{'default-blaze': 'the default blaze of each setup that'
+                                         ' needs one, blaze_<INSTRUMENT>_'
+                                         '<DATA_SOURCE>.fits (Instrument.'
+                                         'blaze_path)'})
+
+
+def model_subdir(kind: str, instrument: str, data_source: str) -> str:
+    """The subfolder of DATA_DIR/models of an instrument and DATA_SOURCE,
+    kind 'template' or 'pca2d': template_SPIROU_APERO, pca2d_NIRPS_HE_CADC"""
+    return '{0}_{1}_{2}'.format(kind, str(instrument or 'UNKNOWN').upper(),
+                                str(data_source or 'UNKNOWN').upper())
+
+
+def model_path(model_dir: str, subdir: str, filename: str) -> str:
+    """
+    A file of DATA_DIR/models, in its subfolder: model_dir/subdir/filename.
+    The subfolder is made if needed, and a file of that name still at the
+    top of models/ (older versions of LBL kept every model file there) is
+    moved into it. An absolute filename is returned as it is.
+
+    :param model_dir: str, the models folder (MODEL_DIR)
+    :param subdir: str, a key of MODEL_SUBDIRS or a model_subdir() name
+    :param filename: str, the file's name
+
+    :return: str, the file's path (it may not exist)
+    """
+    if os.path.isabs(filename):
+        return filename
+    folder = os.path.join(model_dir, subdir)
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, filename)
+    legacy = os.path.join(model_dir, filename)
+    if not os.path.exists(path) and os.path.isfile(legacy):
+        try:
+            os.replace(legacy, path)
+            log.general('Moved {0} into models/{1}'.format(filename, subdir))
+        except OSError:
+            # another run moved it first
+            pass
+    return path
+
+
+#: what sort_models moves from the top of models/ into a subfolder, by the
+#:   start of the file's name (lower case)
+MODEL_PREFIXES = (('lte', 'phoenix'), ('wave_phoenix', 'phoenix'),
+                  ('tapas', 'tellurics'), ('temperature_gradient', 'resproj'),
+                  ('strpca', 'resproj'))
+
+
+def sort_models(model_dir: str, instrument: str, data_source: str) -> list:
+    """
+    Move the files at the top of models/ (where older versions of LBL kept
+    them all) into their subfolders: the stellar models, TAPAS, the
+    RESPROJ tables, and this instrument's vetted depot files
+    (vetted_<object>_<instrument>.fits) into template_<INSTRUMENT>_<SOURCE>.
+    Anything else (a default mask, a file someone put there) is left, and
+    moved by model_path when LBL looks for it.
+
+    :param model_dir: str, the models folder (MODEL_DIR)
+    :param instrument: str, the run's INSTRUMENT
+    :param data_source: str, the run's DATA_SOURCE
+
+    :return: list of str, the files moved
+    """
+    vetted_suffix = '_{0}.fits'.format(str(instrument).lower())
+    moved = []
+    for name in sorted(os.listdir(model_dir)):
+        lower = name.lower()
+        if not os.path.isfile(os.path.join(model_dir, name)) or \
+                not lower.endswith('.fits'):
+            continue
+        subdir = None
+        for prefix, folder in MODEL_PREFIXES:
+            if lower.startswith(prefix):
+                subdir = folder
+                break
+        if lower.startswith('vetted_') and lower.endswith(vetted_suffix):
+            subdir = model_subdir('template', instrument, data_source)
+        if subdir is not None:
+            model_path(model_dir, subdir, name)
+            moved.append(name)
+    return moved
 
 
 def find_files(path_list: List[Path],
@@ -589,41 +860,76 @@ def find_files(path_list: List[Path],
     return valid_files
 
 
+def files_to_clean(path: str, dir_suffix: str = '',
+                   include_files: Optional[List[str]] = None,
+                   dir_regex: Optional[str] = None) -> List[str]:
+    """
+    The files clean_directory removes (the same arguments), without removing
+    them: what a reset would delete can be said before it is done
+
+    :return: list of str, the files (links not followed into folders)
+    """
+    if not os.path.exists(path):
+        return []
+    if isinstance(include_files, str):
+        include_files = [include_files]
+    pattern = re.compile(dir_regex) if dir_regex else None
+    files = []
+    for _root, _dirs, _files in os.walk(path):
+        if pattern is not None:
+            # a directory below path whose name matches, or inside one
+            relpath = os.path.relpath(_root, path)
+            parts = [] if relpath == os.curdir else relpath.split(os.sep)
+            if not any(pattern.search(part) for part in parts):
+                continue
+        # dir_suffix
+        elif not _root.endswith(dir_suffix):
+            continue
+        for filename in _files:
+            if include_files is not None:
+                if filename not in include_files:
+                    continue
+            files.append(os.path.join(_root, filename))
+    return [name for name in files if os.path.isfile(name)]
+
+
 def clean_directory(path: str, logmsg: bool = True,
                     dir_suffix: str = '',
-                    include_files: Optional[List[str]] = None):
+                    include_files: Optional[List[str]] = None,
+                    dir_regex: Optional[str] = None):
     """
     Remove all files from a directory
 
     :param path: str, path to clean
     :param logmsg: bool, if True log cleaning
     :param dir_suffix: str, if not '' only clean directories that end with this
-    :param include_files: list of str, if not None only clean files in this list
+    :param include_files: list of str (or one str), if not None only clean
+                          files with these exact names
+    :param dir_regex: str, if set only clean the files of the directories
+                      below path whose name matches it, and of their
+                      sub-directories (dir_suffix is then not used)
 
     :return: None, removes files
     """
     # if directory does not exist do not clean
     if not os.path.exists(path):
         return
+    # one file name is a list of one (not a string to test substrings of)
+    if isinstance(include_files, str):
+        include_files = [include_files]
+    pattern = re.compile(dir_regex) if dir_regex else None
     # log cleaning
-    if len(dir_suffix) == 0:
+    if pattern is not None:
+        msg = 'Cleaning directory {0} --directories={1}'
+        log.general(msg.format(path, dir_regex))
+    elif len(dir_suffix) == 0:
         log.general('Cleaning directory {0}'.format(path))
     else:
         msg = 'Cleaning directory {0} --suffix={1}'
         log.general(msg.format(path, dir_suffix))
-    # get all files in path that match filter
-    files = []
-    for _root, _dirs, _files in os.walk(path):
-        # dir_suffix
-        if _root.endswith(dir_suffix):
-            for filename in _files:
-                if include_files is not None:
-                    if filename not in include_files:
-                        continue
-                files.append(os.path.join(_root, filename))
-
     # loop around files
-    for filename in files:
+    for filename in files_to_clean(path, dir_suffix, include_files,
+                                   dir_regex):
         # if filename is a file then remove it
         if os.path.isfile(filename):
             # noinspection PyBroadException
@@ -638,36 +944,108 @@ def clean_directory(path: str, logmsg: bool = True,
 # =============================================================================
 # Define fits functions
 # =============================================================================
+#: the key of a product of an ESO pipeline (espdr: NIRPS, HARPS, HARPS-N at
+#:    the TNG, ESPRESSO), in its primary header. These pipelines write 0
+#:    where they have no data: read as NaN (eso_zeros_as_nan)
+ESO_PRODUCT_KEY = 'HIERARCH ESO PRO CATG'
+
+
+def eso_zeros_as_nan(data: np.ndarray, primary_header) -> np.ndarray:
+    """
+    An image of a product of an ESO pipeline with its 0 as NaN: the pipeline
+    writes 0 where it has no data (a NaN placeholder), and a 0 read as a
+    flux, a blaze or an error makes divisions by zero and lines of no data
+    that look measured. A file whose primary header has no ESO_PRODUCT_KEY
+    (APERO's, the CADC's, the DRS's e2ds, SOPHIE's...) is returned as it
+    is, and so are tables and images of integers (QUALDATA).
+
+    :param data: np.ndarray, the data read
+    :param primary_header: the file's primary header
+
+    :return: np.ndarray, the data, its 0 as NaN for such a product
+    """
+    if primary_header is None or ESO_PRODUCT_KEY not in primary_header:
+        return data
+    if data.dtype.kind != 'f' or data.ndim == 0:
+        return data
+    data[data == 0] = np.nan
+    return data
+
+
 def load_fits(filename: str,
               kind: Union[str, None] = None,
               extnum: Optional[int] = None,
               extname: Optional[str] = None) -> np.ndarray:
     """
-    Standard way to load fits files
+    Standard way to load fits files. The images of a product of an ESO
+    pipeline have their 0, the pipeline's placeholder for no data, as NaN
+    (eso_zeros_as_nan)
 
     :param filename: str, the filename
     :param kind: the kind (for error message)
-    :param extnum: int, the extension number (if not given uses first)
+    :param extnum: int, the extension number (if not given uses the first
+                   with data, as fits.getdata)
     :param extname: the extension name (if not given uses extnum)
 
-    :return: tuple, the data and the header
+    :return: np.ndarray, the data
     """
     # deal with no kind
     if kind is None:
         kind = 'fits file'
     # try to load fits file
     try:
-        if extnum is not None:
-            data = fits.getdata(filename, ext=extnum)
-        elif extname is not None:
-            data = fits.getdata(filename, extname=extname)
-        else:
-            data = fits.getdata(filename)
+        with fits.open(filename) as hdulist:
+            if extnum is not None:
+                data = hdulist[extnum].data
+            elif extname is not None:
+                data = hdulist[extname].data
+            else:
+                # the first extension with data, as fits.getdata takes it
+                data = next((hdu.data for hdu in hdulist
+                             if hdu.data is not None), None)
+                if data is None:
+                    raise IndexError('no data in any extension')
+            data = np.array(data)
+            primary = hdulist[0].header
     except Exception as e:
         emsg = 'Cannot load {0}. Filename: {1} \n\t{2}: {3}'
         eargs = [kind, filename, type(e), str(e)]
         raise LblException(emsg.format(*eargs))
-    return np.array(data)
+    return eso_zeros_as_nan(data, primary)
+
+
+def load_fits_multi(filename: str, extnames: List[str],
+                    header_extname: str, kind: Union[str, None] = None
+                    ) -> Tuple[List[np.ndarray], fits.Header]:
+    """
+    Load several image extensions (by name) and one extension header from a
+    fits file, opening the file once. Same data and header as load_fits and
+    load_header (np.array copies of the data, an ESO product's 0 as NaN, a
+    copy of the header).
+
+    :param filename: str, the filename
+    :param extnames: list of str, the extension names to load the data of
+    :param header_extname: str, the extension name to load the header of
+    :param kind: the kind (for error message)
+
+    :return: tuple, 1. list of data arrays (same order as extnames),
+             2. the header of header_extname
+    """
+    # deal with no kind
+    if kind is None:
+        kind = 'fits file'
+    # try to load fits file
+    try:
+        with fits.open(filename) as hdulist:
+            primary = hdulist[0].header
+            datas = [eso_zeros_as_nan(np.array(hdulist[extname].data),
+                                      primary) for extname in extnames]
+            header = hdulist[header_extname].header.copy()
+    except Exception as e:
+        emsg = 'Cannot load {0}. Filename: {1} \n\t{2}: {3}'
+        eargs = [kind, filename, type(e), str(e)]
+        raise LblException(emsg.format(*eargs))
+    return datas, header
 
 
 def load_header(filename: str,
@@ -833,7 +1211,7 @@ def write_fits(filename: str, data: FitsData = None,
                 continue
             # add key
             with warnings.catch_warnings(record=True) as _:
-                hdu0.header[key] = (value, comment)
+                header_set(hdu0.header, key, value, comment)
     # add primary extension to hdu list
     hdus = [hdu0]
     # -------------------------------------------------------------------------
@@ -898,7 +1276,7 @@ def get_urlfile(url: str, name: str, savepath: str, required: bool = True):
         # attempt to download the data
         try:
             wget.download(url, savepath)
-            log.general('\nDownloaded tapas file.')
+            log.general('\nDownloaded {0} file.'.format(name))
         except Exception as e:
             if not required:
                 msg = 'Skipped {0} file. Missing from server.'
@@ -1009,7 +1387,7 @@ def load_table(filename: str, kind: Union[str, None] = None,
     """
     # deal with no kind
     if kind is None:
-        kind = '{0} table'.format(format)
+        kind = '{0} table'.format(fmt)
     # try to load fits file
     try:
         with warnings.catch_warnings(record=True) as _:
@@ -1040,6 +1418,37 @@ def load_table(filename: str, kind: Union[str, None] = None,
         return table, hdr
     else:
         return table
+
+
+def load_table_and_header(filename: str, header_extname: str,
+                          kind: Union[str, None] = None
+                          ) -> Tuple[Table, fits.Header]:
+    """
+    Load the first table of a fits file and the header of extension
+    header_extname, opening the file once. Same table as
+    load_table(filename) (Table.read opens the file with
+    character_as_bytes=True and memmap=False, then reads the first table
+    HDU) and same header as load_header(filename, extname=header_extname).
+
+    :param filename: str, the filename
+    :param header_extname: str, the extension name of the header to load
+    :param kind: str, the kind of file (for error messages)
+
+    :return: tuple, 1. the table (no masked columns), 2. the header (copy)
+    """
+    if kind is None:
+        kind = 'fits table'
+    try:
+        with warnings.catch_warnings(record=True) as _:
+            with fits.open(filename, character_as_bytes=True,
+                           memmap=False) as hdulist:
+                table = Table.read(hdulist, format='fits')
+                header = hdulist[header_extname].header.copy()
+    except Exception as e:
+        emsg = 'Cannot load {0}. Filename: {1} \n\t{2}: {3}'
+        eargs = [kind, filename, type(e), str(e)]
+        raise LblException(emsg.format(*eargs))
+    return no_mask_table(table), header
 
 
 def no_mask_table(table: Table) -> Table:
@@ -1091,7 +1500,7 @@ def generate_checksum(filename: str, size: int = 16) -> Optional[str]:
         with open(filename, 'rb') as f:
             # read the file in chunks
             checksum = hashlib.md5()
-            for chunk in iter(lambda: f.read(4096), b""):
+            for chunk in iter(lambda: f.read(1 << 20), b""):
                 checksum.update(chunk)
             # return the checksum
             return checksum.hexdigest()[:size]

@@ -15,12 +15,15 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 import numpy as np
 from astropy.io import fits
 from astropy.table import Table
-from astropy.coordinates import EarthLocation
 
+from lbl.core import astro
 from lbl.core import base
 from lbl.core import base_classes
 from lbl.core import io
 from lbl.core import math as mp
+from lbl.core import vetted
+from lbl.science import activity_lines
+from lbl.science import injection
 
 
 # =============================================================================
@@ -36,6 +39,8 @@ Time = base.AstropyTime
 ParamDict = base_classes.ParamDict
 LblException = base_classes.LblException
 log = io.log
+# the source tags of values the user gave (see select.parse_args)
+USER_SOURCE_TAGS = ('[KWARGS]', '[CMD]', '[YAML]')
 
 
 # =============================================================================
@@ -44,6 +49,18 @@ log = io.log
 class Instrument:
     name: str = 'None'
     params: ParamDict = ParamDict()
+
+    def __init_subclass__(cls, **kwargs):
+        """
+        AN INJECTION TEST (lbl.science.injection): every class's get_berv
+        adds the Keplerian signals recorded in the folder of the spectra it
+        reads to their BERV, so that LBL's recipes and PCA2D, which all take
+        a spectrum's BERV from get_berv, see the same injected velocity.
+        Nothing changes for a folder without a record.
+        """
+        super().__init_subclass__(**kwargs)
+        if 'get_berv' in cls.__dict__:
+            cls.get_berv = injection.with_signals(cls.__dict__['get_berv'])
 
     def __init__(self, name: str):
         """
@@ -88,13 +105,46 @@ class Instrument:
     def _not_implemented(method):
         """
         This class has methods that must be implemented in an Instrument
-        subclass - raise a NotImplemented exception
+        subclass - raise a NotImplementedError
 
         :param method: str, the method that needs to be implemented
         :return:
         """
         emsg = 'Must implement {0} in specific instrument class'
-        raise NotImplemented(emsg.format(method))
+        raise NotImplementedError(emsg.format(method))
+
+    @staticmethod
+    def to_mjd(time_value: Union[float, np.ndarray]
+               ) -> Union[float, np.ndarray]:
+        """
+        Bring a time in days to an MJD: a value above 2.4e6 is a Julian date
+        (a BJD for the classes whose only time key is a BJD), anything else
+        is already an MJD. The barycentric correction, at most 8.3 minutes,
+        is kept: this is for cutting nights and for plot dates.
+
+        :param time_value: float or np.ndarray, the time in days
+
+        :return: float or np.ndarray, the same time as an MJD
+        """
+        values = np.asarray(time_value, dtype=float)
+        return np.where(values > 2.4e6, values - 2400000.5, values)[()]
+
+    def user_set(self, key: str) -> bool:
+        """
+        Whether the user gave this parameter a value: select.parse_args marks
+        the source of a value from a wrap or a python call [KWARGS], from the
+        command line [CMD] and from a yaml file [YAML]
+
+        :param key: str, the key to check
+
+        :return: bool, True if the user set it (to something other than None)
+        """
+        if key not in self.params or self.params[key] is None:
+            return False
+        instance = self.params.instances.get(key.upper())
+        if instance is None or instance.source is None:
+            return False
+        return any(tag in str(instance.source) for tag in USER_SOURCE_TAGS)
 
     def param_set(self, key: str, value: Any, source: str = None) -> None:
         """
@@ -106,7 +156,7 @@ class Instrument:
         :return: None
         """
         # do not update parameters that the user has set themselves
-        if 'KWARGS' in self.params.sources():
+        if self.user_set(key):
             return
         # set the parameter
         self.params.set(key, value, source=source)
@@ -139,6 +189,44 @@ class Instrument:
         hdr = io.load_header(filename, kind, extnum, extname)
         # return the LBL Header class
         return io.LBLHeader.from_fits(hdr, filename)
+
+    def load_header_keys(self, filename: str, keys: List[str],
+                         kind: str = 'fits file') -> io.LBLHeader:
+        """
+        Load a header, of which only the given keys will be used (instruments
+        can then skip the others; the values of these keys are those of
+        load_header). Default: the full header (load_header)
+
+        :param filename: str, the filename to load
+        :param keys: list of str, the keys that will be used
+        :param kind: str, the kind of file we are loading
+
+        :return: LBLHeader with (at least) these keys
+        """
+        _ = keys
+        return self.load_header(filename, kind=kind)
+
+    def load_science_file_keys(self, science_file: str, keys: List[str]
+                               ) -> Tuple[np.ndarray, io.LBLHeader]:
+        """
+        load_science_file when only the given keys of the header will be
+        used (see load_header_keys). Default: load_science_file
+
+        :param science_file: str, the filename to load
+        :param keys: list of str, the header keys that will be used
+
+        :return: the science data and header
+        """
+        _ = keys
+        return self.load_science_file(science_file)
+
+    def template_header_keys(self) -> Optional[List[str]]:
+        """
+        The science header keys used by lbl_template (get_berv and
+        populate_sci_table), or None if not known (the full headers are
+        then loaded)
+        """
+        return None
 
     def load_mask(self, filename: str) -> Table:
         """
@@ -332,6 +420,10 @@ class Instrument:
                                value=outputs['MODEL_VELOCITY'])
         # add the raw hash from the science file
         header = self.set_hkey(header, 'KW_RAW_HASH', value=outputs['RAW_HASH'])
+        # add the token of the templates and mask measured against
+        if outputs.get('INPUTS_TOKEN') is not None:
+            header = self.set_hkey(header, 'KW_INPUTS_TOKEN',
+                                   value=outputs['INPUTS_TOKEN'])
         # ---------------------------------------------------------------------
         # Convert ref table dictionary to table
         # ---------------------------------------------------------------------
@@ -345,9 +437,18 @@ class Instrument:
         msg = 'Writing reference table to: {0}'
         margs = [ref_filename]
         log.general(msg.format(*margs))
+        # the activity lines, in their own extension (science files only)
+        if outputs.get('ACTIVITY') is not None:
+            data = [None, table, outputs['ACTIVITY']]
+            headers = [header, None, outputs['ACTIVITY_HEADER']]
+            dtypes = [None, 'table', 'table']
+            names = [None, None, activity_lines.EXTNAME]
+        else:
+            data, headers = [None, table], [header, None]
+            dtypes, names = [None, 'table'], None
         # write to disk
-        io.write_fits(ref_filename, data=[None, table],
-                      header=[header, None], dtype=[None, 'table'])
+        io.write_fits(ref_filename, data=data, header=headers, dtype=dtypes,
+                      names=names)
 
     def get_lblrv_files(self, directory: str) -> np.ndarray:
         """
@@ -464,7 +565,7 @@ class Instrument:
         :return: None - updates OBJECT_COMPARISON if not set
         """
         # set function name
-        func_name = __NAME__ + '.Spirou._set_object_comparison()'
+        func_name = __NAME__ + '.Instrument._set_object_comparison()'
         # deal with no object
         if self.params['OBJECT_SCIENCE'] is None:
             raise LblException('OBJECT_SCIENCE name must be defined')
@@ -511,16 +612,27 @@ class Instrument:
                 n_valid += np.sum(np.isfinite(vector[wavemask]))
 
             n_total = np.sum(wavemask)
-            frac_valid[ordernum] = n_valid / n_total
+            # an order outside the template's grid has no sample to judge:
+            #   no verdict (it was 0/0, a warning, and a NaN mean that let
+            #   any template through)
+            frac_valid[ordernum] = n_valid / n_total if n_total else np.nan
 
-        # we check that at least 50% of the data is valid (not NaN) in the template
-        if np.mean(frac_valid) < 0.5:
-            emsg = ('Less than 50% of the data in "{0}" valid in the template.')
-            emsg = emsg.format(vectorname)
-            for order_num in np.where(frac_valid > 0.5)[0]:
-                emsg += (f'\n\t- Order {order_num} has only '
-                         f'{frac_valid[order_num]:.1%} valid data')
-            raise LblException(emsg)
+        # we check that at least 50% of the data is valid (not NaN) in the
+        #   template. SAID, NOT FATAL: the templates of corrected spectra
+        #   (PCA2D masks whole telluric bands) are below it and measure well;
+        #   a run is not stopped for them, and the orders that are short are
+        #   named
+        if not np.isfinite(frac_valid).any():
+            log.warning(f'No order of the template "{vectorname}" is on its '
+                        f'grid: its valid fraction cannot be checked')
+        elif np.nanmean(frac_valid) < 0.5:
+            wmsg = ('Only {0:.0%} of the data in "{1}" is valid in the '
+                    'template (under 50%); the orders below half:')
+            wmsg = wmsg.format(np.nanmean(frac_valid), vectorname)
+            for order_num in np.where(frac_valid < 0.5)[0]:
+                wmsg += (f'\n\t- Order {order_num}: '
+                         f'{frac_valid[order_num]:.1%} valid')
+            log.warning(wmsg)
         else:
             log.general(f'Quality control pass: '
                         f'At least 50% of the data in "{vectorname}" '
@@ -662,14 +774,42 @@ class Instrument:
         for key in sci_table:
             table2[key] = sci_table[key]
         # ---------------------------------------------------------------------
+        # the companions whose Keplerian velocities registered the spectra
+        #   (PLANETS), as a third table, for the report
+        data, names = [None, table1, table2], [None, 'TEMPLATE', 'SCI_TABLE']
+        found = props.get('planets')
+        header['PLANETS'] = (found is not None,
+                             'template on BERV + Keplerian velocities')
+        # SMALL_RV_SHIFT: the star's velocity taken as constant, one pass
+        header['SMALLRV'] = (bool(props.get('small_rv_shift', False)),
+                             'template on BERV alone, constant velocity')
+        # the velocities of the spectra measured while the template was made
+        #   (SMALL_RV_SHIFT False, the orbits included when known): VSYS
+        header['RVITER'] = (bool(props.get('iterated', False)),
+                            'VSYS measured, iterating on the velocities')
+        if found is not None:
+            header['PLNSTAR'] = (str(found['star']), 'star in the catalog')
+            header['PLNCAT'] = (os.path.basename(found['catalog']),
+                                'planet catalog used')
+            table3 = Table()
+            orbits = found['orbits']
+            table3['name'] = [str(o.get('name', '?')) for o in orbits]
+            for key in ('period', 'k', 'e', 'omega', 'tp', 't0'):
+                table3[key] = [float(o[key]) if o.get(key) is not None
+                               else np.nan for o in orbits]
+            table3['reference'] = [str(o.get('reference', ''))
+                                   for o in orbits]
+            data.append(table3)
+            names.append('PLANETS')
+        # ---------------------------------------------------------------------
         # Save template to disk
         log.general('Saving template to file: {0}'.format(template_file))
         # ---------------------------------------------------------------------
         # write to file
-        io.write_fits(template_file, data=[None, table1, table2],
-                      header=[header, None, None],
-                      dtype=[None, 'table', 'table'],
-                      names=[None, 'TEMPLATE', 'SCI_TABLE'])
+        io.write_fits(template_file, data=data,
+                      header=[header] + [None] * (len(data) - 1),
+                      dtype=[None] + ['table'] * (len(data) - 1),
+                      names=names)
 
     def write_tellu_cleaned(self, write_tellu_file: str, props: dict,
                             sci_hdict: io.LBLHeader,
@@ -760,8 +900,14 @@ class Instrument:
         for it in range(len(masks)):
             # get mask
             mask = masks[it]
-            # get filename
-            new_mask_file = mask_file.replace(mask_type, extensions[it])
+            # get filename: the mask type is replaced in the file name only
+            #   (its last occurrence, the type the name ends with), so that
+            #   a folder or an object whose name contains it stays as it is
+            mask_dir, mask_name = os.path.split(mask_file)
+            head, sep, tail = mask_name.rpartition(mask_type)
+            if sep:
+                mask_name = head + extensions[it] + tail
+            new_mask_file = os.path.join(mask_dir, mask_name)
             # set up primary HDU
             header = fits.Header()
             # copy header from reference header
@@ -799,8 +945,10 @@ class Instrument:
             #   no default mask
             if url is None or filename is None:
                 return
-            # construct path to mask file
-            model_file = os.path.join(directory, filename)
+            # its subfolder of models: the TAPAS model in tellurics, the
+            #   others are RESPROJ tables (the temperature gradients)
+            subdir = 'tellurics' if 'tapas' in key.lower() else 'resproj'
+            model_file = io.model_path(directory, subdir, filename)
             # update url to include file
             fileurl = '{0}/{1}'.format(url, filename)
             # get file from url
@@ -821,7 +969,7 @@ class Instrument:
         if filename is None:
             return
         # define input and output path
-        in_path = os.path.join(model_directory, filename)
+        in_path = io.model_path(model_directory, 'masks', filename)
         out_path = os.path.join(mask_directory, filename)
         # deal with file already existing
         if os.path.exists(out_path):
@@ -879,6 +1027,13 @@ class Instrument:
             basename = template_file
         # get absolute path
         abspath = os.path.join(directory, basename)
+        # a vetted template (VETTED_<object>) is kept in
+        #   models/template_<INSTRUMENT>_<DATA_SOURCE>, downloaded and
+        #   written as an LBL template the first time it is looked for
+        if vetted.is_vetted(objname):
+            abspath = vetted.template_path(self, basename, directory)
+            if not os.path.exists(abspath):
+                vetted.fetch(self, objname, abspath)
         # check that this file exists
         if required:
             io.check_file_exists(abspath, '{0} template'.format(tkind))
@@ -895,6 +1050,73 @@ class Instrument:
         """
         _ = self, directory
         raise self._not_implemented('blaze_file')
+
+    #: the default blazes already said, once each per process
+    _DEFAULT_BLAZES_SAID = set()
+
+    def default_blaze_file(self) -> Optional[str]:
+        """
+        The default blaze of this instrument and DATA_SOURCE:
+        DATA_DIR/models/default-blaze/blaze_<INSTRUMENT>_<DATA_SOURCE>.fits,
+        a blaze of the setup (an ESO BLAZE_A file for NIRPS_HE ESO) put there
+        once, for the spectra whose own blaze, the one their header names,
+        is not in the calibration folder. None without a DATA_DIR.
+
+        :return: str, its path (it may not exist), or None
+        """
+        data_dir = self.params.get('DATA_DIR')
+        if not data_dir:
+            return None
+        name = 'blaze_{0}_{1}.fits'.format(
+            str(self.params['INSTRUMENT']).upper(),
+            str(self.params['DATA_SOURCE']).upper())
+        return os.path.join(str(data_dir), 'models', 'default-blaze', name)
+
+    def blaze_path(self, calib_directory: str,
+                   blaze_file: Optional[str]) -> str:
+        """
+        The blaze of a spectrum: the file its header names, in the
+        calibration folder; when it is not there, the default blaze of the
+        setup (default_blaze_file), said once. Without either, LBL stops,
+        saying where a default blaze can go.
+
+        :param calib_directory: str, the calibration folder
+        :param blaze_file: str, the file the spectrum's header names (None
+                           when it names none)
+
+        :return: str, the blaze to read
+        """
+        named = None
+        if blaze_file not in (None, '', 'None'):
+            named = os.path.join(calib_directory, blaze_file)
+            if os.path.exists(named):
+                return named
+            # the name as a disk under Windows can hold it (no colon): the
+            #   window writes the blazes of ESO under it
+            portable = os.path.join(calib_directory,
+                                    base.portable_name(blaze_file))
+            if os.path.exists(portable):
+                return portable
+        default = self.default_blaze_file()
+        if default is not None and os.path.exists(default):
+            if default not in Instrument._DEFAULT_BLAZES_SAID:
+                Instrument._DEFAULT_BLAZES_SAID.add(default)
+                msg = ('Blaze {0} is not in {1}: the default blaze of {2} {3}'
+                       ' is used instead ({4}), for this spectrum and every'
+                       ' other whose own blaze is missing')
+                log.warning(msg.format(blaze_file, calib_directory,
+                                       self.params['INSTRUMENT'],
+                                       self.params['DATA_SOURCE'], default))
+            return default
+        emsg = ('Blaze {0} is not in {1}, and {2} {3} has no default blaze:'
+                ' put the blaze of the night there, or a blaze of this'
+                ' setup as {4}, which is then used for every spectrum whose'
+                ' own blaze is missing')
+        raise base_classes.LblException(emsg.format(
+            blaze_file, calib_directory, self.params['INSTRUMENT'],
+            self.params['DATA_SOURCE'],
+            default or 'DATA_DIR/models/default-blaze/blaze_<INSTRUMENT>_'
+                       '<DATA_SOURCE>.fits'))
 
     def load_blaze(self, filename: str, science_file: Optional[str] = None,
                    normalize: bool = True):
@@ -929,6 +1151,135 @@ class Instrument:
         sci_hdr = self.load_header(science_file, kind='science fits file')
         # return data and header
         return sci_data, sci_hdr
+
+    def science_flux_column(self) -> Optional[Tuple[str, str]]:
+        """
+        Where a science file holds its flux when the flux is a COLUMN OF A
+        TABLE rather than an image: (extension name, column name).
+
+        What a program needs to write a science file back with its flux
+        changed (the PCA2D correction, lbl.pca2d.reconstruct): a copy of the
+        file, the same in every other respect, that load_science_file reads
+        back. The flux load_science_file returns must be proportional to
+        that column, sample by sample (EXPRES: the column times the blaze,
+        another column), so that a flux multiplied by some factor is the
+        column multiplied by the same factor, and everything else in the
+        file stays as it is.
+
+        None (the default): the flux is an image, the first extension that
+        holds data, as io.load_fits reads it with no extension named.
+
+        :return: tuple (extension, column), or None for an image
+        """
+        return None
+
+    def get_berv_transmission(self, sci_hdr: io.LBLHeader) -> float:
+        """
+        The BERV the TELLURIC TRANSMISSION must be shifted by, in m/s.
+
+        Not the same question as get_berv, which answers "what is left to
+        apply to reach the star's frame". TAPAS describes the atmosphere, so
+        it lives in the observer frame: when the wave solution we are handed
+        is already barycentric, the transmission has to be evaluated at the
+        wavelengths the ground sees.
+
+        THIS IS A CORRECTION FOR THE OPTICAL. The infrared spectrographs
+        arrive already telluric-corrected from APERO and have
+        DO_TELLUCLEAN = False (spirou.py:180, nirps.py:183), so this recipe
+        never runs on them. It is the optical classes, which clean their own
+        tellurics and are handed a barycentric grid, that need the shift.
+
+        Zero by default, so nothing moves unless a class says otherwise.
+
+        :param sci_hdr: io.LBLHeader, the science header
+
+        :return: float, the velocity in m/s, 0.0 for no shift
+        """
+        _ = sci_hdr
+        return 0.0
+
+    def pca2d_settings(self) -> Dict[str, Dict[str, Any]]:
+        """
+        The instrument-dependent settings of the PCA2D precleaning
+        (lbl.pca2d), as one layer of its configuration: the sections and
+        keys of lbl/pca2d/nominal.yaml that depend on the instrument.
+
+        They come from this class: its PCA2D_* parameters, its wavelength
+        domain (wavemin, wavemax), its resolving power (APPROX_RESOLUTION),
+        and the photometric bands of lbl.core.astro that overlap its domain.
+        A class changes them in its param_override, never PCA2D's code.
+
+        :return: dict, {section: {key: value}}
+        """
+        if self.wavemin is None or self.wavemax is None:
+            emsg = ('Instrument {0} has no wavelength domain (wavemin, '
+                    'wavemax), which PCA2D needs')
+            raise LblException(emsg.format(self.name))
+        wavemin, wavemax = float(self.wavemin), float(self.wavemax)
+        # the photometric bands that overlap the domain: PCA2D fits its
+        #   components on the part of each that its grid covers
+        bands = dict()
+        for band in astro.bands:
+            if band.maximum > wavemin and band.minimum < wavemax:
+                bands[band.name] = [band.minimum, band.maximum]
+        settings = dict()
+        settings['lbl'] = dict(instrument=self.params['INSTRUMENT'],
+                               data_source=self.params['DATA_SOURCE'])
+        settings['input'] = dict(
+            format=self.params['PCA2D_INPUT_FORMAT'],
+            extensions=self.params['PCA2D_TFITS_EXTENSIONS'],
+            pattern=self.params['PCA2D_INPUT_PATTERN'],
+            to_observer=self.params['PCA2D_TO_OBSERVER'],
+            nightly_stack=self.params['PCA2D_NIGHTLY_STACK'],
+            header_keys=self.pca2d_header_keys())
+        # the anchor of PCA2D's log-uniform grid is a whole number of nm at
+        #   or below the bluest wavelength, so that every run of an
+        #   instrument samples the same wavelengths
+        settings['domain'] = dict(wave_min=wavemin, wave_max=wavemax,
+                                  wave0=float(np.floor(wavemin)), bands=bands)
+        settings['twoframe'] = dict(
+            resolution=self.params['APPROX_RESOLUTION'],
+            n_earth=self.params['PCA2D_N_EARTH'])
+        settings['correct'] = dict(mask_share=self.params['PCA2D_MASK_SHARE'])
+        settings['quality'] = dict(drs_modes=self.params['PCA2D_DRS_MODES'])
+        settings['output'] = dict(windows=list(self.params['PCA2D_WINDOWS']
+                                               or []))
+        return settings
+
+    def pca2d_header_keys(self) -> Dict[str, List[str]]:
+        """
+        The header keywords PCA2D reads into its metadata when it reads the
+        files itself (APERO t.fits and s1d), by PCA2D's name for each: the
+        keywords of this class's KW_* parameters, in the order they are
+        tried (the first the header has is used). An empty list for what
+        this instrument does not write.
+
+        :return: dict, {metadata name: [keyword, ...]}
+        """
+        def keys(*names) -> List[str]:
+            out = []
+            for name in names:
+                value = self.params[name] if name in self.params else None
+                if value is None:
+                    continue
+                if isinstance(value, (list, tuple)):
+                    out += [str(v) for v in value if v]
+                else:
+                    out.append(str(value))
+            return out
+
+        return dict(bjd=keys('KW_BJD'),
+                    mjdmid=keys('KW_MID_EXP_TIME', 'KW_MJDATE'),
+                    berv=keys('KW_BERV'), bervmax=keys('KW_BERVMAX'),
+                    exptime=keys('KW_EXPTIME'),
+                    airmass_start=keys('KW_AIRMASS'),
+                    airmass_end=keys('KW_AIRMASS_END', 'KW_AIRMASS'),
+                    seeing=keys('KW_SEEING'), humidity=keys('KW_HUMIDITY'),
+                    sun_elevation=keys('KW_SUN_ELEVATION'),
+                    drs_mode=keys('KW_DRS_MODE'),
+                    dprtype=keys('KW_DPRTYPE'), object=keys('KW_OBJNAME'),
+                    drsobjn=keys('KW_DRSOBJN'),
+                    teff=keys('KW_TEMPERATURE'))
 
     def get_mask_systemic_vel(self, mask_file: str) -> float:
         """
@@ -981,7 +1332,7 @@ class Instrument:
                  image already blaze corrected)
         """
         _ = sci_image, sci_hdr, calib_directory, normalize
-        raise self._not_implemented('science_files')
+        raise self._not_implemented('load_blaze_from_science')
 
     def no_blaze_corr(self, sci_image: np.ndarray, sci_wave: np.ndarray):
         """
@@ -1107,7 +1458,7 @@ class Instrument:
         :return: dict, a dictionary table of the science parameters
         """
         _ = filename, tdict, sci_hdr, berv
-        raise self._not_implemented('get_berv')
+        raise self._not_implemented('populate_sci_table')
 
     def sort_files_by_hkey(self, science_files: List[str],
                            hkey='KW_MID_EXP_TIME') -> List[str]:
@@ -1132,8 +1483,8 @@ class Instrument:
         keep_time = []
         # loop around science files
         for science_file in tqdm(science_files):
-            # load science file header
-            sci_hdr = self.load_header(science_file)
+            # load science file header (only hkey is used)
+            sci_hdr = self.load_header_keys(science_file, [hkey])
             # get mjdmid
             mjdmid = sci_hdr[hkey]
             keep_files.append(science_file)
@@ -1177,8 +1528,8 @@ class Instrument:
             # -----------------------------------------------------------------
             # must check time frame (if present) for FP
             cond2, cond3 = True, True
-            # get mjdmid
-            mjdmid = sci_hdr[self.params['KW_MID_EXP_TIME']]
+            # get mjdmid: the limits are MJDs, the key may hold a BJD
+            mjdmid = self.to_mjd(sci_hdr[self.params['KW_MID_EXP_TIME']])
             # check start time for FP calibration
             if not mcond2:
                 cond2 = mjdmid >= start
@@ -1197,9 +1548,9 @@ class Instrument:
                     'files provide have:')
             # add info about the range of files (if FP files)
             if not mcond2:
-                emsg += '\n\tMJDMID>{1}'
+                emsg += '\n\tMJDMID>{0}'
             if not mcond3:
-                emsg += '\n\tMJDMID<{2}'
+                emsg += '\n\tMJDMID<{1}'
             # tell the user what they can do to fix this - we don't want emails
             emsg += ('\nPlease define a template and do not run the '
                      'template code or add some valid files')
@@ -1208,8 +1559,8 @@ class Instrument:
             # raise exception - we need some files to make a template!
             raise base_classes.LblException(emsg.format(*eargs))
         else:
-            msg = ('Object is classified as science. Found {1} files'
-                   ' ignoring {2} other files')
+            msg = ('Object is classified as science. Found {0} files'
+                   ' ignoring {1} other files')
             margs = [len(keep_files),
                      len(science_files) - len(keep_files)]
             log.info(msg.format(*margs))
@@ -1337,6 +1688,51 @@ class Instrument:
         # finally return the updated binned dictionary
         return binned
 
+    def detector_npixel(self) -> int:
+        """
+        The number of pixels along an order: the class's npixel where it is
+        known, else the width of the sample wave grid in the calib directory
+        (written from a real science file by get_sample_wave_grid), else 4096
+
+        :return: int, the number of pixels along an order
+        """
+        if self.npixel is not None:
+            return int(self.npixel)
+        data_dir = self.params['DATA_DIR'] if 'DATA_DIR' in self.params else None
+        grid_file = self.params['SAMPLE_WAVE_GRID_FILE']
+        if data_dir not in [None, 'None', ''] and grid_file not in [None, '']:
+            path = os.path.join(data_dir, self.params['CALIB_SUBDIR'],
+                                grid_file)
+            if os.path.exists(path):
+                with fits.open(path) as hdulist:
+                    for hdu in hdulist:
+                        if hdu.header.get('NAXIS', 0) == 2:
+                            # keep it: compil calls this once per file
+                            self.npixel = int(hdu.header['NAXIS1'])
+                            return self.npixel
+        return 4096
+
+    def pixel_regions(self) -> Tuple[List[str], List[float], List[float]]:
+        """
+        The cross order regions of get_binned_parameters: '' (every line, with
+        no pixel limit) and the two halves of the detector. On a 4096-pixel
+        detector the halves keep the names they always had (_0-2044 and
+        _2044-4088, rdb columns); otherwise their names give their limits
+
+        :return: tuple, 1. the region names (suffices), 2. the lower and
+                 3. the upper x pixel of each region
+        """
+        npixel = self.detector_npixel()
+        half = npixel // 2
+        if npixel == 4096:
+            region_names = ['', '_0-2044', '_2044-4088']
+        else:
+            region_names = ['', '_0-{0}'.format(half),
+                            '_{0}-{1}'.format(half, npixel)]
+        region_low = [-np.inf, 0, half]
+        region_high = [np.inf, half, npixel]
+        return region_names, region_low, region_high
+
     def get_epoch_groups(self, rdb_table: Table
                          ) -> Tuple[np.ndarray, np.ndarray]:
         """
@@ -1358,19 +1754,23 @@ class Instrument:
         if earth_location is None:
             emsg = 'EARTH_LOCATION is not defined in the instrument '
             raise base_classes.LblException(emsg)
-        # try to get location of site from astropy
+        # the site's longitude, from astropy, as everywhere in LBL that
+        #   cuts nights (astro.observatory_longitude): an epoch is a night,
+        #   from local mean noon to local mean noon, the boundaries of
+        #   astro.night_number
         try:
-            loc = EarthLocation.of_site(earth_location)
+            longitude = astro.observatory_longitude(self.params)
         except Exception as e:
             emsg = ('Problem with EARTH_LOCATION {0} in '
                     'astropy.coordinates.EarthLocation\n\tError {1}: {2}')
             eargs = [earth_location, type(e), str(e)]
             raise base_classes.LblException(emsg.format(*eargs))
-        # get times from rdb table and force to floats
-        times = np.array(rdb_table[kw_mjd], dtype=float)
+        # get times from rdb table and force to floats: bin_by_time counts
+        #   days from UT midnight, so a BJD must first become an MJD or the
+        #   nights are cut at local midnight rather than at local noon
+        times = self.to_mjd(np.array(rdb_table[kw_mjd], dtype=float))
         # get local time at midnight
-        epoch_values = mp.bin_by_time(loc.lon.value, times,
-                                      day_frac=0)
+        epoch_values = mp.bin_by_time(longitude, times, day_frac=0)
         # get the unique epoch groups
         epoch_groups = np.unique(epoch_values)
         # return the epoch groupings and epoch values
