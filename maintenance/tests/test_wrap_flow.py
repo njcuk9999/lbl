@@ -204,7 +204,7 @@ def _passes_wrap(tmp_path, calls, monkeypatch, changes, small_rv=True,
         corrections.append(dict(velocities_from or {}))
         npass[0] += 1
         if kept and npass[0] == 1:
-            lbl_pca2d.SETTLED['STAR_pca2d'] = kept
+            lbl_pca2d.KEPT_PASSES['STAR_pca2d'] = kept
         state = str(tmp_path / 'done.json')
         with open(state, 'w') as handle:
             json.dump(dict(stamp='s%d' % npass[0]), handle)
@@ -256,7 +256,7 @@ def test_passes_go_on_until_lbl_s_velocities_settle(tmp_path, calls,
     """a pass whose velocities still moved (5 % of 100 m/s, against 2 m/s
     errors) is followed by another; at most max_passes, the last kept"""
     corrections, marked = _passes_wrap(tmp_path / 'a', calls, monkeypatch,
-                                       [5, 0, 0])
+                                       [5, 0, 0], pca2d=dict(max_passes=4))
     assert len(corrections) == 3 and marked == [(3, True)]
     corrections, marked = _passes_wrap(tmp_path / 'b', calls, monkeypatch,
                                        [5, 5, 5, 5],
@@ -264,9 +264,32 @@ def test_passes_go_on_until_lbl_s_velocities_settle(tmp_path, calls,
     assert len(corrections) == 3 and marked == [(3, False)]
 
 
+def test_two_passes_at_most_by_default(tmp_path, calls, monkeypatch):
+    """velocities that never settle: two passes, the last kept"""
+    corrections, marked = _passes_wrap(tmp_path, calls, monkeypatch,
+                                       [5, 5, 5, 5])
+    assert len(corrections) == 2 and marked == [(2, False)]
+
+
+def test_max_passes_is_a_maximum(tmp_path, calls, monkeypatch):
+    """max_passes wins over min_passes, its default or the wrap's"""
+    corrections, marked = _passes_wrap(tmp_path / 'a', calls, monkeypatch,
+                                       [5, 5, 5], pca2d=dict(max_passes=1))
+    assert corrections == [{'STAR': None}] and marked == [(1, False)]
+    corrections, marked = _passes_wrap(tmp_path / 'b', calls, monkeypatch,
+                                       [5, 5, 5], pca2d=dict(
+                                           min_passes=3, max_passes=2))
+    assert len(corrections) == 2 and marked == [(2, False)]
+    # several allowed: min_passes of them although they settled at once
+    corrections, marked = _passes_wrap(tmp_path / 'c', calls, monkeypatch,
+                                       [0, 0, 0, 0], pca2d=dict(
+                                           min_passes=3, max_passes=4))
+    assert len(corrections) == 3 and marked == [(3, True)]
+
+
 def test_a_correction_kept_is_measured_once(tmp_path, calls, monkeypatch):
-    """the settled last pass of an earlier run's passes, or SKIP_LBL_PCA2D
-    True: no other pass"""
+    """the last pass of an earlier run's passes, or SKIP_LBL_PCA2D True: no
+    other pass"""
     corrections, _ = _passes_wrap(tmp_path / 'a', calls, monkeypatch,
                                   [5, 5], kept=3)
     assert len(corrections) == 1

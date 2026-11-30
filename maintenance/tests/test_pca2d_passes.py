@@ -61,6 +61,30 @@ def test_the_passes_are_recorded_with_the_correction(tmp_path):
     assert got['stamp'] == 'abc'
 
 
+def test_the_range_of_passes_and_when_they_are_over():
+    """max_passes is a maximum whatever min_passes says; a correction's
+    passes are over when they settled (after min_passes of them) or there
+    were max_passes of them"""
+    default = lbl_pca2d.DEFAULTS
+    assert lbl_pca2d.passes_range(default) == (2, 2)
+    assert lbl_pca2d.passes_range(dict(default, max_passes=1)) == (1, 1)
+    assert lbl_pca2d.passes_range(dict(default, max_passes=4)) == (2, 4)
+    assert lbl_pca2d.passes_range(dict(default, min_passes=3)) == (2, 2)
+    assert lbl_pca2d.passes_range(dict(default, max_passes=None)) == (2, 2)
+
+    def over(passes, settled, **asked):
+        return lbl_pca2d.passes_done(dict(passes=passes, settled=settled),
+                                     dict(default, **asked))
+    # as many as asked for, settled or not
+    assert over(2, False) and over(2, True) and over(3, True)
+    # more allowed: those that had not settled go on
+    assert not over(2, False, max_passes=4) and over(2, True, max_passes=4)
+    assert not over(2, True, min_passes=3, max_passes=4)
+    # an interrupted run's, or a first pass alone
+    assert not over(None, False) and not over(1, False)
+    assert over(1, False, max_passes=1)
+
+
 def test_lbl_s_velocities_settle_when_they_no_longer_move():
     """PASS_FRAC of the spectra within PASS_NSIG sigma of the previous
     pass's, the change of all of them aside"""

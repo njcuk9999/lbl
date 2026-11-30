@@ -107,7 +107,7 @@ RESIDUALS = '_residuals'
 DEFAULTS = dict(n_star=1, n_earth=None, figures=True, overwrite=False,
                 name=None, joint=False, compare=True, output_name=None,
                 input_name=None, save_residuals=False, min_passes=2,
-                max_passes=4)
+                max_passes=2)
 #: the switches that stand for a key of the pca2d configuration, which gives
 #: their value when they are not set (None above)
 SWITCH_PATHS = dict(n_earth='twoframe.n_earth')
@@ -151,9 +151,9 @@ RUNS = dict()
 #:   (mark_passes)
 STATES = dict()
 #: {corrected object: the passes of the correction kept}, when it is the
-#:   settled last pass of passes that started with the request asked for
-#:   (lbl_wrap then makes no other)
-SETTLED = dict()
+#:   last pass of passes that started with the request asked for, settled or
+#:   as many as max_passes asks for (lbl_wrap then makes no other)
+KEPT_PASSES = dict()
 
 
 # =============================================================================
@@ -937,11 +937,12 @@ def correct(instrument, data_dir, objects, comparisons, data_source, pca2d,
     same = state.get('stamp') == stamp
     # the stamp of the first of lbl_wrap's passes this one belongs to
     first = first or stamp
-    # THE SETTLED LAST PASS OF PASSES THAT STARTED WITH THIS VERY REQUEST
-    #   (lbl_wrap's, an earlier run's): kept as the request itself would be;
-    #   SETTLED tells lbl_wrap to make no other pass
+    # THE LAST PASS OF PASSES THAT STARTED WITH THIS VERY REQUEST (lbl_wrap's,
+    #   an earlier run's), settled or as many as max_passes asks for: kept as
+    #   the request itself would be; KEPT_PASSES tells lbl_wrap to make no
+    #   other pass
     chained = (first == stamp and not same and state.get('first') == stamp
-               and bool(state.get('settled')))
+               and passes_done(state, switches))
     corrected = ', '.join(names[n][0] for n in objects)
     # THE RESIDUALS (save_residuals) change nothing in the spectra, and are
     #   not in the stamp: asked, they must be on disk as done.json counted
@@ -973,11 +974,13 @@ def correct(instrument, data_dir, objects, comparisons, data_source, pca2d,
                 % (stamp, corrected), 'info')
         elif chained:
             log('PCA2D: the correction in %s is the last of %s passes that'
-                ' started with this request (%s), settled: kept as it is.'
+                ' started with this request (%s), %s: kept as it is.'
                 ' SKIP_LBL_PCA2D=False makes them again'
-                % (corrected, state.get('passes', '?'), stamp), 'info')
+                % (corrected, state.get('passes', '?'), stamp,
+                   'settled' if state.get('settled') else
+                   'not settled, as many as max_passes'), 'info')
             for name in objects:
-                SETTLED[names[name][0]] = state.get('passes')
+                KEPT_PASSES[names[name][0]] = state.get('passes')
         else:
             log('PCA2D: SKIP_LBL_PCA2D=True, so the correction in %s (%s,'
                 ' made %s) is kept, although the settings, the input files'
@@ -1122,11 +1125,29 @@ def correct(instrument, data_dir, objects, comparisons, data_source, pca2d,
                 % (residuals[name], residual_dirs[name]), 'value')
     return names
 
+def passes_range(switches: dict) -> tuple:
+    """The fewest and the most of lbl_wrap's passes: min_passes and
+    max_passes, the maximum being one whatever min_passes says. An empty
+    max_passes is LBL's."""
+    most = max(1, int(switches.get('max_passes') or DEFAULTS['max_passes']))
+    least = max(1, int(switches.get('min_passes') or 1))
+    return min(least, most), most
+
+
+def passes_done(state: dict, switches: dict) -> bool:
+    """Whether a correction's done.json (`state`) says that its passes are
+    over: LBL's velocities settled, after min_passes of them at least, or
+    there were as many as max_passes"""
+    least, most = passes_range(switches)
+    made = int(state.get('passes') or 0)
+    return made >= most or (bool(state.get('settled')) and made >= least)
+
+
 def mark_passes(corrected: list, passes: int, settled: bool) -> None:
     """lbl_wrap's passes, recorded in the done.json of the corrected objects'
     last correction: how many there were, and whether LBL's velocities
     settled (a later run whose first pass is the same request then keeps
-    that correction, correct)"""
+    that correction, passes_done)"""
     for name in corrected:
         path = STATES.get(name)
         if not path or not os.path.exists(path):

@@ -905,27 +905,26 @@ def _pca2d_passes(runparams: dict, keyword_args: dict, instrument: str,
     +- 2.7 m/s recovered after the first pass, 101.4 +- 2.5 after two;
     TOI-904 (the BERV's part followed too) ran away, 21.1 to 44.7 m/s rms
     in 4 passes, and stayed at 26.8 (19.3 robust, 18.3 after the first)
-    without it. At least
-    min_passes (PCA2D option, 2), at most max_passes (4), until LBL's
-    velocities settle (_settled: PASS_FRAC of every object's spectra within
-    PASS_NSIG sigma of the previous pass's), whatever SMALL_RV_SHIFT says
-    (it decides how the corrected spectra's template is made). Each pass's
+    without it. At least min_passes (PCA2D option, 2) and never more than
+    max_passes (2, which wins over min_passes), until LBL's velocities
+    settle (_settled: PASS_FRAC of every object's spectra within PASS_NSIG
+    sigma of the previous pass's), whatever SMALL_RV_SHIFT says (it decides
+    how the corrected spectra's template is made). Each pass's
     corrected spectra replace the previous pass's, which are deleted (and
     the cubes of passes after the first, made on velocities no other run
     has): intermediates of this run.
 
     measure(delivered, corrected, comparison) runs LBL's steps on a pass's
     corrected spectra, without a report. A correction kept as it is
-    (SKIP_LBL_PCA2D True, or the settled last pass of passes an earlier run
-    started with the same request, lbl_pca2d.SETTLED) is measured once, no
-    other pass made."""
+    (SKIP_LBL_PCA2D True, or the last pass of passes an earlier run started
+    with the same request, settled or as many as max_passes:
+    lbl_pca2d.KEPT_PASSES) is measured once, no other pass made."""
     import shutil
     from lbl.recipes import lbl_pca2d
     objects = list(comparisons)
     switches, _ = lbl_pca2d.settings(pca2d_args.get('pca2d'),
                                      pca2d_args.get('report', True))
-    least = max(1, int(switches.get('min_passes') or 1))
-    most = max(least, int(switches.get('max_passes') or least))
+    least, most = lbl_pca2d.passes_range(switches)
     cache = os.path.join(data_dir, 'pca2d', 'cache')
 
     def correct(velocities_from, **kwargs):
@@ -941,10 +940,17 @@ def _pca2d_passes(runparams: dict, keyword_args: dict, instrument: str,
 
     def cubes():
         return set(os.listdir(cache)) if os.path.isdir(cache) else set()
-    log.info('PCA2D in {0} to {1} passes (min_passes, max_passes): the first '
-             'on the BERV alone, each next one following LBL\'s velocities of '
-             'the previous one\'s corrected spectra, until they settle'
-             ''.format(least, most))
+    if most == 1:
+        log.info('PCA2D in one pass (max_passes = 1), on the BERV alone')
+    else:
+        asked, until = '{0} passes (max_passes)'.format(most), ''
+        if least < most:
+            asked = '{0} to {1} passes (min_passes, max_passes)'.format(
+                least, most)
+            until = ', until they settle'
+        log.info('PCA2D in {0}: the first on the BERV alone, each next one '
+                 'following LBL\'s velocities of the previous one\'s '
+                 'corrected spectra{1}'.format(asked, until))
     velocities = {name: None for name in objects}
     previous, first, names = dict(), None, dict()
     for npass in range(1, most + 1):
@@ -969,7 +975,7 @@ def _pca2d_passes(runparams: dict, keyword_args: dict, instrument: str,
                     log.info('PCA2D: the cube of pass {0} deleted ({1:.1f} '
                              'GB), made on its velocities alone'.format(
                                  npass, size / 1e9))
-        kept = [lbl_pca2d.SETTLED.pop(names[n][0], None) for n in objects]
+        kept = [lbl_pca2d.KEPT_PASSES.pop(names[n][0], None) for n in objects]
         if npass == 1 and (pca2d_args.get('skip') is True
                            or all(k is not None for k in kept)):
             log.info('PCA2D: the correction on disk is kept as it is: no '
@@ -1001,11 +1007,10 @@ def _pca2d_passes(runparams: dict, keyword_args: dict, instrument: str,
         previous = current
         velocities = {name: _star_frame(current[name], name)
                       for name in objects}
-    if most == 1:
-        log.info('PCA2D: one pass (max_passes = 1)')
-    else:
+    if most > 1:
         log.warning('PCA2D: LBL\'s velocities not settled after {0} passes '
-                    '(max_passes): the last is kept'.format(most))
+                    '(max_passes): the last is kept. A higher max_passes '
+                    'makes more'.format(most))
     lbl_pca2d.mark_passes([names[n][0] for n in objects], most, False)
     return names
 

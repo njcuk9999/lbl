@@ -37,8 +37,10 @@ whatever it says, and PCA2D corrects them in passes, each measured by LBL
   without their BERV part, 26.8 (19.3 as half the 16-84 % range, against
   18.3 after the first pass), its correlation with the BERV 0.45. An orbit
   is not a function of the BERV (0.13 for the injected one) and stays.
-- **At least `min_passes` (2), at most `max_passes` (4)**, until LBL's
-  velocities settle: 95 % of every object's spectra changed by less than
+- **At least `min_passes` (2), at most `max_passes` (2)**: two passes as
+  delivered. `max_passes` is a maximum whatever `min_passes` says
+  (`max_passes=1`: one pass, on the BERV alone); higher, the passes go on
+  until LBL's velocities settle: 95 % of every object's spectra changed by less than
   1 sigma from one pass to the next (`PASS_FRAC`, `PASS_NSIG`), the change
   of all of them aside (the template's frame). The log says each pass's
   change and the outcome (`PCA2D: LBL's velocities settled after N
@@ -49,8 +51,10 @@ whatever it says, and PCA2D corrects them in passes, each measured by LBL
   no other run has); the first pass's cube stays in the cache. The last
   pass's LBL steps are the run's: its report is made from them. The
   correction's `done.json` records the passes; a later run whose first
-  pass is the same request keeps the settled last pass as it is, measured
-  once (`SKIP_LBL_PCA2D=False` makes them again). Each object of a joint
+  pass is the same request keeps the last pass as it is, measured once,
+  when the velocities had settled (after its `min_passes` at least) or
+  there were as many passes as its `max_passes`; otherwise the passes are
+  made again, as `SKIP_LBL_PCA2D=False` does. Each object of a joint
   fit is measured each pass; the passes go on until all of them settle.
 
 `SMALL_RV_SHIFT` decides how the corrected spectra's own template is made
@@ -146,7 +150,7 @@ optical spectrographs.
 | `overwrite` | False | redo even when the same correction is on disk (as `SKIP_LBL_PCA2D=False`, below) |
 | `save_residuals` | False | also write the fit's residual of every exposure, star and observer components removed, as a log, into `science/<object>_residuals/` (below) |
 | `min_passes` | 2 | the fewest of PCA2D's passes, each followed by LBL on its corrected spectra, the next following LBL's velocities less their BERV part (above) |
-| `max_passes` | 4 | the most of PCA2D's passes: when LBL's velocities have not settled after them, the last is kept; 1, one pass on the BERV alone |
+| `max_passes` | 2 | the most of PCA2D's passes, whatever `min_passes` says: when LBL's velocities have not settled after them, the last is kept; 1, one pass on the BERV alone |
 | `name` | None | `<object>_pca2d_<name>`, to keep variants side by side |
 | `joint` | False | every science object against one observer basis |
 | `output_name` | the object(s) | the name this fit's components are saved under (below) |
