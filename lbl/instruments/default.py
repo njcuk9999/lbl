@@ -781,30 +781,39 @@ class Instrument:
                           dtype=[None, 'table'])
 
     @staticmethod
-    def get_model_files(directory: str, url: str, model_dict: Dict[str, str]):
+    def get_model_files(
+        directory: str,
+        url: Optional[Union[str, List[str]]],
+        model_dict: Dict[str, str]
+    ) -> None:
         """
-        Chec/Get the model files from the model repository
+        Check/get the model files from ordered model repositories.
 
-        :param directory: str, the model directory to copies files to
-        :param url: str, the url to get the files from
-        :param model_dict: Dict[str, str] - the dictionary of files to get
-                           from the model directory
-        :return:
+        :param directory: str, the model directory to copy files to
+        :param url: str or list of str, ordered repositories to try
+        :param model_dict: Dict[str, str] - the files to get
+        :return: None
         """
+        if isinstance(url, str):
+            url = [url]
+        repositories = list(url or [])
         # loop around model files
         for key in model_dict:
             # get the filename
             filename = model_dict[key]
-            # if url is not set or filename is not set return here - we have
-            #   no default mask
-            if url is None or filename is None:
+            # if urls or filename are not set return here - we have no mask
+            if not repositories or filename is None:
                 return
             # construct path to mask file
             model_file = os.path.join(directory, filename)
-            # update url to include file
-            fileurl = '{0}/{1}'.format(url, filename)
-            # get file from url
-            io.get_urlfile(fileurl, key, model_file, required=False)
+            if os.path.exists(model_file):
+                continue
+            # try repositories in priority order
+            for repository in repositories:
+                fileurl = '{0}/{1}'.format(repository.rstrip('/'), filename)
+                io.get_urlfile(fileurl, key, model_file, required=False)
+                if os.path.exists(model_file):
+                    break
 
     @staticmethod
     def copy_default_mask(model_directory: str, mask_directory: str,

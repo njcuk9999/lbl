@@ -643,11 +643,12 @@ params.set(key='DO_TELLUCLEAN', value=None, source=__NAME__,
 params.set(key='TELLUCLEAN_USE_TEMPLATE', value=True, source=__NAME__,
            desc='whether to use template in tellu-cleaning')
 
-# define the default model repo url
+# define the default model repo urls in priority order
 params.set(key='MODEL_REPO_URL',
-           value='http://206.12.93.77/ari/data/lbl/models',
+           value=['http://206.12.93.77/ari/data/data/lbl/models',
+                  'https://nas9999.ddns.net/share/ari/data/lbl/models'],
            source=__NAME__,
-           desc='define the default model repo url', not_none=True)
+           desc='define the ordered default model repo urls', not_none=True)
 
 # define the model files
 MODEL_FILES = dict()
