@@ -20,10 +20,12 @@ from scipy import optimize
 from scipy import signal
 from scipy.special import factorial
 from scipy.interpolate import InterpolatedUnivariateSpline as IUVSpline
-from scipy.special import erf
+from scipy.interpolate._fitpack_impl import splev as _fitpack_splev
+from scipy.special import erf, erfinv
 
 from lbl.core import base
 from lbl.core import base_classes
+from lbl.core import fastmath
 
 # try to import bottleneck module
 # noinspection PyBroadException
@@ -53,6 +55,10 @@ __authors__ = base.__authors__
 # get speed of light
 speed_of_light_ms = constants.c.value
 speed_of_light = speed_of_light_ms / 1000.0
+# the ratio of a Gaussian's sigma to its median absolute deviation,
+#    1 / Phi^-1(3/4) = 1 / (sqrt(2) erfinv(1/2)) = 1.4826...: a MAD times
+#    this is a robust estimate of sigma
+mad_to_sigma = 1.0 / (np.sqrt(2.0) * erfinv(0.5))
 
 
 # =============================================================================
@@ -332,22 +338,28 @@ if not HAS_NUMBA:
 
 
 # Set "nopython" mode for best performance, equivalent to @nji
-@jit(nopython=True)
+#   error_model='numpy': a division by zero gives NaN or inf and does not raise
+@jit(nopython=True, cache=True, error_model='numpy')
 def odd_ratio_mean(value: np.ndarray, error: np.ndarray,
-                   odd_ratio: float = 2e-4, nmax: int = 10,
+                   odd_ratio: float = 2e-3, nmax: int = 10,
                    conv_cut=1e-2) -> Tuple[float, float]:
     """
     Provide values and corresponding errors and compute a weighted mean
 
     :param value: np.array (1D), value array
     :param error: np.array (1D), uncertainties for value array
-    :param odd_ratio: float, the probability that the point is bad
-                    Recommended value in Artigau et al. 2021 : f0 = 0.002
+    :param odd_ratio: float, the height of the flat outlier floor relative to
+                    the Gaussian peak of each point: f0 = 2e-3 in Artigau et
+                    al. 2022 (Appendix B), which gives a point a weight of
+                    about 0.5 at 3.5 sigma and about 0.02 at 4.5 sigma
     :param nmax: int, maximum number of iterations to pass through
     :param conv_cut: float, the convergence cut criteria - how precise we have
                      to get
 
-    :return: tuple, 1. the weighted mean, 2. the error on weighted mean
+    :return: tuple, 1. the weighted mean, 2. the error on weighted mean.
+             When all the points are so far from the median that their weights
+             are exactly zero: (NaN, inf). When no weight is finite (all the
+             errors are zero, for example): (NaN, NaN).
     """
     # deal with NaNs in value or error
     keep = np.isfinite(value) & np.isfinite(error)
@@ -383,6 +395,7 @@ def odd_ratio_mean(value: np.ndarray, error: np.ndarray,
         # update the guess based on the weights
         if np.sum(np.isfinite(weights)) == 0:
             guess = np.nan
+            bulk_error = np.nan
         else:
             guess = np.nansum(value * weights) / np.nansum(weights)
             # work out the bulk error
@@ -458,6 +471,114 @@ class NanSpline:
         return np.repeat(np.nan, len(x))
 
 
+class KnotWindowSpline:
+    def __init__(self, spline: IUVSpline):
+        """
+        Wrap an InterpolatedUnivariateSpline so that spline(x) only hands
+        FITPACK the knots around the range of x.
+
+        FITPACK's splev looks for the knot interval of the first point with
+        a linear search from the start of the knot vector, which dominates
+        the cost for a spline with ~1e5-1e6 knots (e.g. a template) evaluated
+        on a short range. The value of a degree-k B-spline at x only depends
+        on the k+1 coefficients and 2k knots around its knot interval, so
+        evaluating on a window of knots (with margins) runs the same
+        arithmetic and gives the same values. Points outside the support of
+        the full spline, NaNs or derivatives use the full spline.
+
+        :param spline: the scipy InterpolatedUnivariateSpline to wrap
+        """
+        self.spline = spline
+        self.t, self.c, self.k = spline._eval_args
+        self.ext = spline.ext
+        self.nknots = len(self.t)
+        # support of the spline
+        self.tb = self.t[self.k]
+        self.te = self.t[self.nknots - self.k - 1]
+
+    def __call__(self, x: np.ndarray, nu: int = 0,
+                 ext: Optional[int] = None) -> np.ndarray:
+        x = np.asarray(x)
+        if nu != 0 or ext is not None or x.ndim != 1 or x.size == 0:
+            return self.spline(x, nu=nu, ext=ext)
+        xmin, xmax = np.min(x), np.max(x)
+        # NaNs: use the full spline
+        if not (np.isfinite(xmin) and np.isfinite(xmax)):
+            return self.spline(x)
+        t, k, nknots = self.t, self.k, self.nknots
+        # knot interval of the first and last point (FITPACK uses the
+        #   intervals k to nknots - k - 2, the last one up to te included)
+        l_min = np.searchsorted(t, xmin, side='right') - 1
+        l_max = np.searchsorted(t, xmax, side='right') - 1
+        l_min = min(max(l_min, k), nknots - k - 2)
+        l_max = min(max(l_max, k), nknots - k - 2)
+        # window of knots: k knots before, k + 1 after, plus a margin
+        #   (and the full ends if a point is at or beyond the support edges)
+        margin = 2
+        lo = l_min - k - margin
+        hi = l_max + k + 2 + margin
+        if xmin < self.tb or lo < 0:
+            lo = 0
+        if xmax >= self.te or hi > nknots:
+            hi = nknots
+        if lo == 0 and hi == nknots:
+            return self.spline(x)
+        tck = (t[lo:hi], self.c[lo:hi], k)
+        return _fitpack_splev(x, tck, der=0, ext=self.ext)
+
+
+class SplineGroup:
+    def __init__(self, splines: List[Any]):
+        """
+        Several splines evaluated at the same points in one go.
+
+        When all are scipy InterpolatedUnivariateSplines (or
+        KnotWindowSplines) with the same knots, degree and extrapolation mode
+        (e.g. splines of a template and of its derivatives, all fitted on the
+        same wavelength grid), the FITPACK evaluation is done by
+        fastmath.splev_group, which finds the knot interval and the B-spline
+        basis once per point and gives the same values as scipy. Otherwise
+        each spline is called.
+
+        :param splines: list of splines (callables)
+        """
+        self.splines = list(splines)
+        self.fast = False
+        bases = [sp.spline if isinstance(sp, KnotWindowSpline) else sp
+                 for sp in self.splines]
+        if all(isinstance(sp, IUVSpline) for sp in bases):
+            t0, _, k0 = bases[0]._eval_args
+            ext0 = bases[0].ext
+            same = all(np.array_equal(sp._eval_args[0], t0) and
+                       sp._eval_args[2] == k0 and sp.ext == ext0
+                       for sp in bases)
+            # ext=2 (raise outside) is left to scipy
+            if same and ext0 in (0, 1, 3) and len(t0) >= 2 * k0 + 2:
+                self.fast = True
+                self.t = np.ascontiguousarray(t0, dtype=np.float64)
+                self.k = int(k0)
+                self.ext = int(ext0)
+                self.cs = np.ascontiguousarray(
+                    [sp._eval_args[1] for sp in bases], dtype=np.float64)
+
+    def __call__(self, x: np.ndarray, nspl: Optional[int] = None
+                 ) -> List[np.ndarray]:
+        """
+        Evaluate the first nspl splines (all by default) at x
+
+        :return: list of arrays, one per spline
+        """
+        if nspl is None:
+            nspl = len(self.splines)
+        x = np.asarray(x)
+        if not self.fast or x.ndim != 1 or x.size == 0:
+            return [self.splines[it](x) for it in range(nspl)]
+        out = fastmath.splev_group(self.t, self.cs[:nspl], self.k,
+                                   np.ascontiguousarray(x, dtype=np.float64),
+                                   self.ext)
+        return list(out)
+
+
 def iuv_spline(x: np.ndarray, y: np.ndarray, **kwargs
                ) -> Union[IUVSpline, NanSpline]:
     """
@@ -502,6 +623,12 @@ def iuv_spline(x: np.ndarray, y: np.ndarray, **kwargs
             # raise exception if len(x) is bad
             emsg = ('IUV Spline sum(valid) < 5')
             return NanSpline(emsg)
+    # if y has no NaN/inf the fill below does not happen and the returned
+    #   spline is IUVSpline(x[valid], y[valid]): build it directly (the base
+    #   spline would not be used)
+    y_finite = np.isfinite(y)
+    if y_finite.all():
+        return IUVSpline(x[valid], y[valid], **kwargs)
     # restrict to valid data only
     x_valid, y_valid = x[valid], y[valid]
     # ensure x is strictly increasing (required by spline)
@@ -510,9 +637,9 @@ def iuv_spline(x: np.ndarray, y: np.ndarray, **kwargs
     # build base spline on valid data
     base_spline = IUVSpline(x_valid, y_valid, **kwargs)
     # if y had NaNs, fill them by interpolation
-    if np.any(~np.isfinite(y)):
+    if np.any(~y_finite):
         y_filled = y.copy()
-        nan_y = ~np.isfinite(y)
+        nan_y = ~y_finite
         y_filled[nan_y] = base_spline(x[nan_y])
     else:
         y_filled = y
@@ -520,6 +647,54 @@ def iuv_spline(x: np.ndarray, y: np.ndarray, **kwargs
     valid2 = np.isfinite(x) & np.isfinite(y_filled)
     # return spline
     return IUVSpline(x[valid2], y_filled[valid2], **kwargs)
+
+
+def iuv_spline_eval(x: np.ndarray, y: np.ndarray, xnew: np.ndarray,
+                    **kwargs) -> np.ndarray:
+    """
+    iuv_spline(x, y, **kwargs)(xnew), with the numba FITPACK kernels
+    (fastmath.fpcurf_interp and fastmath.splev_group, same values) in the
+    usual case: finite y, strictly increasing finite x, integer ext 0, 1 or
+    3. Anything else goes through iuv_spline.
+
+    :param x: the x values of the spline
+    :param y: the y values of the spline
+    :param xnew: the points to evaluate the spline at (1D)
+    :param kwargs: k and ext, as for iuv_spline
+
+    :return: np.ndarray, the spline values at xnew
+    """
+    k = kwargs.get('k', 3)
+    ext = kwargs.get('ext', 0)
+    fast = set(kwargs.keys()) <= {'k', 'ext'}
+    fast &= isinstance(k, (int, np.integer)) and 1 <= int(k) <= 5
+    fast &= (isinstance(ext, (int, np.integer)) and
+             not isinstance(ext, bool) and int(ext) in (0, 1, 3))
+    if fast:
+        x = np.asarray(x, float)
+        y = np.asarray(y, float)
+        xnew = np.asarray(xnew, float)
+        fast = x.ndim == 1 and x.shape == y.shape and xnew.ndim == 1
+    if fast:
+        valid = np.isfinite(x) & np.isfinite(y)
+        n_valid = int(np.count_nonzero(valid))
+        # iuv_spline returns a NaN spline for too few points (if k is given)
+        if 'k' in kwargs and (n_valid < int(k) + 1 or n_valid < 5):
+            fast = False
+        # iuv_spline fills NaN y values first
+        elif not np.all(np.isfinite(y)):
+            fast = False
+    if fast:
+        x_valid = x[valid]
+        y_valid = y[valid]
+        fast = (x_valid.size > int(k) and xnew.size > 0 and
+                bool(np.all(np.diff(x_valid) > 0)))
+    if not fast:
+        return iuv_spline(x, y, **kwargs)(xnew)
+    t, c = fastmath.fpcurf_interp(np.ascontiguousarray(x_valid),
+                                  np.ascontiguousarray(y_valid), int(k))
+    return fastmath.splev_group(t, c.reshape(1, -1), int(k),
+                                np.ascontiguousarray(xnew), int(ext))[0]
 
 
 def lowpassfilter(input_vect: np.ndarray, width: int = 101,
@@ -532,16 +707,19 @@ def lowpassfilter(input_vect: np.ndarray, width: int = 101,
 
     Algorithm:
 
-    provide an input vector of an arbitrary length and compute a running NaN
-    median over a box of a given length (width value). The running median is
-    NOT computed at every pixel but at steps of 1/4th of the width value.
-    This provides a vector of points where the nan-median has been computed
-    (ymed) and mean position along the input vector (xmed) of valid (non-NaN)
-    pixels. This xmed/ymed combination is then used in a spline to recover a
-    vector for all pixel positions within the input vector.
+    provide an input vector of an arbitrary length and compute a running
+    median of the finite values over a box of a given length (width value),
+    cut at the ends of the vector. The running median is NOT computed at
+    every pixel but at steps of 1/4th of the width value. This provides a
+    vector of points where the median has been computed (ymed) and the
+    median position along the input vector (xmed) of the finite pixels of
+    the box: the position that goes with a median of the values, so that a
+    ramp is followed exactly whatever pixels are missing. This xmed/ymed
+    combination is then used in a spline to recover a vector for all pixel
+    positions within the input vector.
 
-    When there are no valid pixel in a 'width' domain, the value is skipped
-    in the creation of xmed and ymed, and the domain is splined over.
+    When a box has fewer than 3 finite pixels, it is skipped in the creation
+    of xmed and ymed, and the domain is splined over.
 
     :param input_vect: numpy 1D vector, vector to low pass
     :param width: int, width (box size) of the low pass filter
@@ -549,6 +727,12 @@ def lowpassfilter(input_vect: np.ndarray, width: int = 101,
 
     :return:
     """
+    # fast path (numba, same arithmetic) for float64 vectors and integer
+    #   widths
+    if _lowpass_fast_ok(input_vect, width):
+        xmed, ymed = fastmath.lowpass_windows(
+            np.ascontiguousarray(input_vect, dtype=np.float64), int(width))
+        return _lowpass_spline(input_vect, xmed, ymed, k)
     # indices along input vector
     index = np.arange(len(input_vect))
     # placeholders for x and y position along vector
@@ -559,29 +743,101 @@ def lowpassfilter(input_vect: np.ndarray, width: int = 101,
         # if we are at the start or end of vector, we go 'off the edge' and
         # define a box that goes beyond it. It will lead to an effectively
         # smaller 'width' value, but will provide a consistent result at edges.
+        # the box holds pixels low_bound to high_bound - 1
         low_bound = it
         high_bound = it + int(width)
         # deal with lower bounds out of bounds --> set to zero
         if low_bound < 0:
             low_bound = 0
-        # deal with upper bounds out of bounds --> set to max
-        if high_bound > (len(input_vect) - 1):
-            high_bound = (len(input_vect) - 1)
+        # deal with upper bounds out of bounds --> the last pixel included
+        if high_bound > len(input_vect):
+            high_bound = len(input_vect)
         # get the pixel bounds
         pixval = index[low_bound:high_bound]
         # do not low pass if not enough points
         if len(pixval) < 3:
             continue
-        # if no finite value, skip
-        if np.sum(np.isfinite(input_vect[pixval])) < 3:
+        # the finite pixels of the box, skipped if fewer than 3
+        valid = np.isfinite(input_vect[pixval])
+        if np.sum(valid) < 3:
             continue
-        # mean position along vector and NaN median value of
-        # points at those positions
-        xmed.append(nanmean(pixval))
-        ymed.append(nanmedian(input_vect[pixval]))
+        # median position of the finite pixels and median of their values
+        xmed.append(nanmedian(pixval[valid]))
+        ymed.append(nanmedian(input_vect[pixval[valid]]))
     # convert to arrays
     xmed = np.array(xmed, dtype=float)
     ymed = np.array(ymed, dtype=float)
+    return _lowpass_spline(input_vect, xmed, ymed, k)
+
+
+def upper_envelope(input_vect: np.ndarray, width: int,
+                   percentile: float = 95.0) -> np.ndarray:
+    """
+    The upper envelope of a vector: a pseudo-continuum for a spectrum with
+    absorption lines.
+
+    In boxes of `width` pixels every width // 4 pixels (cut at the ends of the
+    vector), the given percentile of the finite values, placed at the median
+    position of the finite pixels of the box; boxes with fewer than 3 finite
+    values are skipped. These points are joined by straight lines (constant
+    beyond the first and the last), so the envelope does not overshoot them:
+    it stays within the range of the box percentiles and is positive wherever
+    the vector is. NaN everywhere when fewer than 2 boxes are left.
+
+    :param input_vect: numpy 1D vector
+    :param width: int, size of the boxes in pixels
+    :param percentile: float, the percentile of each box (95: the level of
+                       the continuum between the lines, as
+                       lbl.science.activity_lines takes it)
+
+    :return: np.ndarray, the envelope at every pixel of input_vect
+    """
+    input_vect = np.asarray(input_vect, dtype=float)
+    npix = len(input_vect)
+    width = int(width)
+    step = max(width // 4, 1)
+    index = np.arange(npix)
+    xpos, ylev = [], []
+    for it in range(-width // 2, npix + width // 2, step):
+        pixval = index[max(it, 0):min(it + width, npix)]
+        if len(pixval) < 3:
+            continue
+        valid = np.isfinite(input_vect[pixval])
+        if np.sum(valid) < 3:
+            continue
+        xpos.append(np.median(pixval[valid]))
+        ylev.append(np.percentile(input_vect[pixval[valid]], percentile))
+    if len(xpos) < 2:
+        return np.full(npix, np.nan)
+    xpos, ylev = np.array(xpos), np.array(ylev)
+    # boxes with the same finite pixels give the same point once
+    xuniq, inverse = np.unique(xpos, return_inverse=True)
+    yuniq = np.bincount(inverse, weights=ylev) / np.bincount(inverse)
+    if len(xuniq) < 2:
+        return np.full(npix, np.nan)
+    return np.interp(index, xuniq, yuniq)
+
+
+def _lowpass_fast_ok(input_vect: np.ndarray, width: Any) -> bool:
+    """
+    Whether lowpassfilter can use the numba window loop: a 1D float64 vector
+    (any byte order) and an integer width with a non-zero step
+    """
+    if not isinstance(input_vect, np.ndarray) or input_vect.ndim != 1:
+        return False
+    if input_vect.dtype.kind != 'f' or input_vect.dtype.itemsize != 8:
+        return False
+    if isinstance(width, bool) or not isinstance(width, (int, np.integer)):
+        return False
+    return int(width) // 4 > 0
+
+
+def _lowpass_spline(input_vect: np.ndarray, xmed: np.ndarray,
+                    ymed: np.ndarray, k: int) -> np.ndarray:
+    """
+    End of lowpassfilter: spline the box medians (ymed) at the box positions
+    (xmed) onto every pixel of input_vect
+    """
     # we need at least 3 valid points to return a
     # low-passed vector.
     if len(xmed) < 3:
@@ -595,8 +851,8 @@ def lowpassfilter(input_vect: np.ndarray, width: int = 101,
         xmed = xmed2
         ymed = ymed2
     # splining the vector
-    spline = iuv_spline(xmed, ymed, k=k, ext=3)
-    lowpass = spline(np.arange(len(input_vect)))
+    lowpass = iuv_spline_eval(xmed, ymed, np.arange(len(input_vect)), k=k,
+                              ext=3)
     # return the low pass filtered input vector
     return lowpass
 
@@ -618,6 +874,22 @@ def doppler_shift(wavegrid: np.ndarray, velocity: float) -> np.ndarray:
     return wavegrid * np.sqrt(part1 / part2)
 
 
+def add_velocities(velocity1: Union[float, np.ndarray],
+                   velocity2: Union[float, np.ndarray]
+                   ) -> Union[float, np.ndarray]:
+    """
+    Relativistic sum of two velocities along the line of sight: the velocity
+    whose Doppler shift is the product of theirs, (v1 + v2) / (1 + v1 v2 / c2)
+
+    :param velocity1: float or np.ndarray, velocity in m/s
+    :param velocity2: float or np.ndarray, velocity in m/s
+
+    :return: float or np.ndarray, the combined velocity in m/s
+    """
+    return ((velocity1 + velocity2)
+            / (1 + velocity1 * velocity2 / speed_of_light_ms ** 2))
+
+
 def gauss_function(x: Union[float, np.ndarray], a: float, x0: float,
                    sigma: float, dc: float) -> Union[float, np.ndarray]:
     """
@@ -626,7 +898,7 @@ def gauss_function(x: Union[float, np.ndarray], a: float, x0: float,
     :param x: numpy array (1D), the x data points
     :param a: float, the amplitude
     :param x0: float, the mean position of the gaussian
-    :param sigma: float, the standard deviation (FWHM) of the gaussian
+    :param sigma: float, the standard deviation of the gaussian
     :param dc: float, the constant level below the gaussian
 
     :return gauss: numpy array (1D), size = len(x), the output gaussian
@@ -642,7 +914,7 @@ def gauss_fit_s(x: Union[float, np.ndarray], x0: float, sigma: float,
 
     :param x: numpy array (1D), the x values for the gauss fit
     :param x0: float, the mean position
-    :param sigma: float, the FWHM
+    :param sigma: float, the standard deviation (FWHM / 2.3548)
     :param a: float, the amplitude
     :param zp: float, the dc level
     :param slope: float, the float (x-x0) * slope
@@ -660,17 +932,23 @@ def gauss_fit_e(x: Union[float, np.ndarray], x0: float, fwhm: float,
     """
     Gaussian fit with a shape factor and ears
 
+    The profile is 1 - g1 + g2, with g1 = amp exp(-|x - x0|**expo / ew**expo)
+    and g2 = (amp / ears**2) exp(-|x - x0|**expo / (2 ew)**expo).
+
     :param x: numpy array (1D), the x values for the gauss fit
     :param x0: float, the mean position
-    :param fwhm: float, the FWHM
+    :param fwhm: float, the full width at half maximum of g1. The ears g2
+                 are twice as wide and ears**2 times weaker, of opposite
+                 sign, so the whole profile is narrower at half its depth
+                 (by about 6 percent for ears of 3)
     :param amp: float, the amplitude
     :param ears: float, the ears (wings of the gaussian)
-    :param expo: float, the shape factor
+    :param expo: float, the shape factor (2 for a Gaussian)
 
     :return: np.ndarray - the gaussian value
     """
-    # gaussian FWHM = 2*sqrt(2*ln(2))*sigma
-    ew = fwhm / (2 * (2 * np.log(2)) ** (1 / expo))
+    # g1 is at half its maximum at |x - x0| = ew * ln(2)**(1/expo)
+    ew = fwhm / (2 * np.log(2) ** (1 / expo))
 
     g1 = amp * np.exp(-np.abs(x - x0) ** expo / ew ** expo)
     g2 = (amp / ears ** 2) * np.exp(-np.abs(x - x0) ** expo / (ew * 2) ** expo)
@@ -762,25 +1040,33 @@ def curve_fit(*args, funcname: Union[str, None] = None, **kwargs):
 def robust_polyfit(x: np.ndarray, y: np.ndarray, degree: int,
                    nsigcut: float) -> Tuple[np.ndarray, np.ndarray]:
     """
-    A robust polyfit (iterating on the residuals) until nsigma is below the
-    nsigcut threshold. Takes care of NaNs before fitting
+    A robust polyfit: fit, then keep the points whose absolute residual is
+    below nsigcut times the median absolute residual (of all the points),
+    and fit again, until every point used is below that threshold. Points
+    with a NaN in x or y are never used.
 
     :param x: np.ndarray, the x array to pass to np.polyval
     :param y: np.ndarray, the y array to pass to np.polyval
     :param degree: int, the degree of polynomial fit passed to np.polyval
-    :param nsigcut: float, the threshold sigma required to return result
-    :return:
+    :param nsigcut: float, the threshold in units of the median absolute
+                    residual (not of sigma: for Gaussian residuals, 1 median
+                    absolute residual is 0.674 sigma, so 3 is 2.02 sigma)
+    :return: tuple, 1. the coefficients of the last fit, 2. the mask of the
+             points that last fit used
     """
     # set up mask
-    keep = np.isfinite(y)
+    keep = np.isfinite(x) & np.isfinite(y)
+    used = np.array(keep)
     # set the nsigmax to infinite
     nsigmax = np.inf
     # set the fit as unset at first
     fit = None
     # while sigma is greater than sigma cut keep fitting
     while nsigmax > nsigcut:
+        # the points of this fit
+        used = keep
         # calculate the polynomial fit (of the non-NaNs)
-        fit = np.polyfit(x[keep], y[keep], degree)
+        fit = np.polyfit(x[used], y[used], degree)
         # calculate the residuals of the polynomial fit
         res = y - np.polyval(fit, x)
         # work out the new sigma values
@@ -791,11 +1077,11 @@ def robust_polyfit(x: np.ndarray, y: np.ndarray, degree: int,
         else:
             nsig = np.abs(res) / sig
         # work out the maximum sigma
-        nsigmax = np.max(nsig[keep])
-        # re-work out the keep criteria
+        nsigmax = np.max(nsig[used])
+        # re-work out the keep criteria (NaN residuals are never kept)
         keep = nsig < nsigcut
-    # return the fit and the mask of good values
-    return np.array(fit), np.array(keep)
+    # return the fit and the mask of the points it used
+    return np.array(fit), np.array(used)
 
 
 def medfilt_1d(a: Union[list, np.ndarray],
@@ -831,13 +1117,14 @@ def air_index(wavelength: Union[np.ndarray, float], temp: float = 15.0,
               pressure: float = 760.0) -> Union[np.ndarray, float]:
     """
     transform the wavelength in vacuum on the air
-    wavelength in nm, t=temperature in C, p=pressure in millibar
+    wavelength in nm, t=temperature in C, p=pressure in mm Hg (the density
+    term is 1 at 15 C and 760 mm Hg; 1013.25 here would mean 1.33 atm)
 
     From EA via Romain Allart (For HARPS specifically)
 
     :param wavelength: np.array - vector of wavelengths
     :param temp: float, air temperature in degrees C
-    :param pressure: float, air pressure in millibar
+    :param pressure: float, air pressure in mm Hg (760 = 1 atm)
 
     :return: depending on input a np.array of refractive indexes or a single
              refractive index

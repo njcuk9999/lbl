@@ -24,9 +24,11 @@ from lbl.core import astro
 from lbl.core import base
 from lbl.core import base_classes
 from lbl.core import io
+from lbl.core import fastmath
 from lbl.core import math as mp
 from lbl.instruments import default
 from lbl.instruments import select
+from lbl.science import activity_lines
 from lbl.science import plot
 
 # =============================================================================
@@ -44,11 +46,19 @@ Instrument = default.Instrument
 ParamDict = base_classes.ParamDict
 LblException = base_classes.LblException
 LblLowCCFSNR = base_classes.LblLowCCFSNR
+LblNoValidLines = base_classes.LblNoValidLines
 log = io.log
 InstrumentsType = select.InstrumentsType
 # get speed of light
 speed_of_light_ms = constants.c.value
 speed_of_light_kms = constants.c.value / 1000.0
+
+# the two percentiles of mp.estimate_sigma (sigma=1), as fractions computed
+#   the way np.nanpercentile does (p / 100)
+_P1 = (1 - (1 - mp.normal_fraction(1.0)) / 2) * 100
+ESTIMATE_SIGMA_Q_HI = float(np.true_divide(_P1, np.float64(100)))
+ESTIMATE_SIGMA_Q_LO = float(np.true_divide(100 - _P1, np.float64(100)))
+
 # minimum number of lines a photometric band must hold to get its own
 #   residual projection columns (e.g. DTEMP3000_j)
 RESPROJ_BAND_MIN_LINES = 5
@@ -372,39 +382,49 @@ def spline_template(inst: InstrumentsType, template_file: str,
     # -------------------------------------------------------------------------
     # Deal with Rotational broadening
     # -------------------------------------------------------------------------
-    if isinstance(inst.params['ROTBROAD'], tuple):
-        # Apply rotational broadening if inst.params['ROTBROAD'] is
-        # passed as an argument.
-        epsilon = inst.params['ROTBROAD'][0]
+    # ROTBROAD = (epsilon, vsini in km/s): every template column compute_rv
+    #   reads (flux, flux_odd, flux_even and, with USE_SAVGOL_TEMPLATE, their
+    #   Savitzky-Golay derivatives; without it the derivatives are taken from
+    #   the broadened flux) is convolved with the rotation kernel, in pixels
+    #   of the template grid (a constant velocity step is assumed). NaNs
+    #   spread over the kernel's width.
+    rotbroad = inst.params['ROTBROAD']
+    rot_kernel, rot_npix = None, 0
+    if isinstance(rotbroad, (list, tuple)) and len(rotbroad) == 2:
         # TODO check that its 0-1 for epsilon
         # TODO check that its 1-100 for vsini to avoid m/s rather than km/s
-        vsini = inst.params['ROTBROAD'][1]
-        # Calculate the step in the wavelength grid
+        epsilon, vsini = float(rotbroad[0]), float(rotbroad[1])
+        # template pixels per km/s
         step = (twave / np.gradient(twave))
-        sample_sampling = np.nanmedian(step / constants.c.to(uu.km / uu.s).value)
-        # calculate the pixel value for the broadening (the delta function
-        #     position)
-        npix = np.ceil(vsini / sample_sampling).astype(int)
+        pix_per_kms = np.nanmedian(step / constants.c.to(uu.km / uu.s).value)
+        # half width of the kernel in pixels: vsini in pixels
+        rot_npix = int(np.ceil(vsini * pix_per_kms))
         # get the wave grid of the template that we are going to use
-        twave_tmp = np.linspace(twave[len(twave) // 2 - npix],
-                                twave[len(twave) // 2 + npix],
-                                2 * npix + 1)
+        twave_tmp = np.linspace(twave[len(twave) // 2 - rot_npix],
+                                twave[len(twave) // 2 + rot_npix],
+                                2 * rot_npix + 1)
         # set up the delta value and populate the delta function at the
         # point of interest
         delta_tmp = np.zeros_like(twave_tmp)
-        delta_tmp[npix] = 1
+        delta_tmp[rot_npix] = 1
         # run the rotation kernel
         rot_kernel = mp.rot_broad(twave_tmp, delta_tmp, epsilon, vsini)
         # display a message that we have rotationally broadened the spectrum
         msg = 'Rotational broadening epsilon = {}, vsini = {} km/s'
-        log.general(msg.format(*inst.params['ROTBROAD']))
-        # push the rotational broadening onto the flux using the rotational
-        #  broadening kernel
-        tflux2 = np.zeros_like(tflux)
-        for ioff in range(len(delta_tmp)):
-            tflux2 += np.roll(tflux, ioff - npix) * rot_kernel[ioff]
-        # set this to the flux we would have had from before
-        tflux = tflux2
+        log.general(msg.format(epsilon, vsini))
+
+    def rotation(flux: np.ndarray) -> np.ndarray:
+        """The flux convolved with the rotation kernel (as is without one)"""
+        if rot_kernel is None or len(flux) == 0:
+            return flux
+        flux2 = np.zeros_like(flux)
+        for ioff in range(len(rot_kernel)):
+            flux2 += np.roll(flux, ioff - rot_npix) * rot_kernel[ioff]
+        return flux2
+
+    tflux = rotation(tflux)
+    tflux_odd = rotation(tflux_odd)
+    tflux_even = rotation(tflux_even)
     # -------------------------------------------------------------------------
     # get the gradient of the log of the wave
     grad_log_wave = np.gradient(np.log(twave))
@@ -440,7 +460,7 @@ def spline_template(inst: InstrumentsType, template_file: str,
             """
             key = '{0}_savgol_d{1}'.format(flux_key, deriv)
             dd = np.array(ttable[key]) / (glw_c ** (deriv))
-            return dd
+            return rotation(dd)
         # get the derivative of the flux
         dflux = savgol_deriv(template_table, 'flux', 1)
         # get the 2nd derivative of the flux
@@ -474,6 +494,10 @@ def spline_template(inst: InstrumentsType, template_file: str,
     k_order = 2
     # flux, 1st and 2nd derivatives
     sps['spline'] = mp.iuv_spline(ntwave, tflux[valid], k=k_order, ext=1)
+    # the template itself, in the star's frame: the activity lines' pseudo-
+    #   continuum and equivalent width are measured on it, whatever the
+    #   orders of the spectrum (lbl.science.activity_lines)
+    sps['template_1d'] = (np.array(ntwave), np.array(tflux[valid]))
     # deal with the odd/even templates
     if 'flux_odd' in template_table.colnames:
         # keeping track of odd/even derivatives
@@ -502,7 +526,9 @@ def spline_template(inst: InstrumentsType, template_file: str,
                                         k=k_order, ext=1)
 
     # deal with residual projection tables
+    resproj_keys = []
     if isinstance(inst.params['RESPROJ_TABLES'], dict):
+        resproj_keys = list(inst.params['RESPROJ_TABLES'].keys())
         # loop around table
         for key in inst.params['RESPROJ_TABLES'].keys():
             # log that we are constructing the spline
@@ -510,7 +536,7 @@ def spline_template(inst: InstrumentsType, template_file: str,
             log.general(msg.format(key))
             # construct the path for the spline
             spline_file = inst.params['RESPROJ_TABLES'][key]
-            spline_path = os.path.join(models_dir, spline_file)
+            spline_path = io.model_path(models_dir, 'resproj', spline_file)
             # make sure file exists
             if not os.path.exists(spline_path):
                 emsg = 'RESPROJ Table {0} does not exist'
@@ -555,12 +581,34 @@ def spline_template(inst: InstrumentsType, template_file: str,
         sps['spline_mask_even'] = mp.iuv_spline(ntwave1, tmask_even,
                                                 k=1, ext=1)
     # -------------------------------------------------------------------------
+    # evaluate the splines on a window of knots around the requested points
+    #   (same values, without FITPACK's linear search along all the knots)
+    for key in list(sps.keys()):
+        if isinstance(sps[key], mp.IUVSpline):
+            sps[key] = mp.KnotWindowSpline(sps[key])
+    # groups of splines evaluated together at the same wavelengths in
+    #   compute_rv: the template and its derivatives (same knots), the masks
+    #   and the residual projection splines
+    if 'flux_odd' in template_table.colnames:
+        for suffix in ['_odd', '_even']:
+            names = ['spline', 'dspline', 'd2spline', 'd3spline']
+            sps['group' + suffix] = mp.SplineGroup(
+                [sps[name + suffix] for name in names])
+    else:
+        names = ['spline', 'dspline', 'd2spline', 'd3spline']
+        sps['group'] = mp.SplineGroup([sps[name] for name in names])
+    for key in list(sps.keys()):
+        if key.startswith('spline_mask') or key in resproj_keys:
+            sps['group_' + key] = mp.SplineGroup([sps[key]])
+    # -------------------------------------------------------------------------
     # return splines
     return sps
 
 
 def get_systemic_vel_props(inst: InstrumentsType, template_file: str,
-                           mask_file: str) -> Dict[str, Any]:
+                           mask_file: str,
+                           sci_template_file: Optional[str] = None
+                           ) -> Dict[str, Any]:
     # set the function name
     func_name = __NAME__ + '.get_systemic_vel_props()'
     # print progress
@@ -577,6 +625,8 @@ def get_systemic_vel_props(inst: InstrumentsType, template_file: str,
 
     # get the systemic velocity for mask
     props['MASK_SYS_VEL'] = inst.get_mask_systemic_vel(mask_file)
+    # the velocity box (box_for): each spectrum's own starting velocity
+    props['BOX'] = None
     # deal with non science files
     if inst.params['DATA_TYPE'] != 'SCIENCE':
         # add values to props
@@ -603,13 +653,20 @@ def get_systemic_vel_props(inst: InstrumentsType, template_file: str,
     for ccf_region in inst.params['CCF_CLEAN_BANDS']:
         ccf_regions[ccf_region] = astro.ccf_regions[ccf_region]
     # ---------------------------------------------------------------------
-    # get the template file for the science object
-    sci_template_file = template_file.replace(template_objname, sci_objname)
+    # get the template file for the science object: the caller's (a vetted
+    #   comparison template is not in the templates folder, so the science
+    #   template is not where the comparison's path says), else the
+    #   comparison's path with the object's name
+    if sci_template_file is None:
+        sci_template_file = template_file.replace(template_objname,
+                                                  sci_objname)
     # load the science template
     msg = 'Loading science template file {}'
     margs = [sci_template_file]
     log.general(msg.format(*margs))
     sci_template_table = inst.load_template(sci_template_file)
+    # the velocity box: each spectrum's own starting velocity
+    props['BOX'] = box_for(inst)
     # ---------------------------------------------------------------------
     # mask of best regions (expected to be clean)
     keep = np.zeros(len(mask_table)).astype(bool)
@@ -655,10 +712,11 @@ def get_systemic_vel_props(inst: InstrumentsType, template_file: str,
     ccf_vector /= np.nanmedian(ccf_vector)
 
     # ---------------------------------------------------------------------
-    # construct a guess at the ccf fit
-    # default FWHM is 6 km/s as this is about the typical width of slowly
-    # rotating M dwarfs
-    coeffs = [dv[np.argmin(ccf_vector)], 6000,
+    # construct a guess at the ccf fit: a Gaussian (expo = 2) with a FWHM of
+    #   6000 / sqrt(2) = 4243 m/s and ears of 3 (the full profile is then
+    #   4.0 km/s wide at half depth), a typical width for a slowly rotating
+    #   M dwarf
+    coeffs = [dv[np.argmin(ccf_vector)], 6000 / np.sqrt(2),
               1 - np.nanmin(ccf_vector), 3, 2]
     lowf = None
     # do this twice for better fit
@@ -695,7 +753,7 @@ def get_systemic_vel_props(inst: InstrumentsType, template_file: str,
     msg += '\n\tEARS = {0:.4f}'.format(coeffs[3])
     msg += '\n\tEXPO = {0:.4f}'.format(coeffs[4])
     # ---------------------------------------------------------------------
-    # add values to props
+    # add values to props (FWHM: of the main component of the fit, in m/s)
     props['VSYS'] = coeffs[0]
     props['FWHM'] = coeffs[1]
     props['CONTRAST'] = coeffs[2]
@@ -812,15 +870,17 @@ def rough_ccf_rv(inst: InstrumentsType, wavegrid: np.ndarray,
             norder = wavegrid[order_num] < wavegrid[order_num + 1, ::-1]
             # add to mask
             mask[order_num] &= norder
-        # make sure no NaNs present
-        mask &= np.isfinite(sci_data)
+        # make sure no NaNs present, and no zeros: a model is 0 where its
+        #   template has no data (its spline's outside), and those zeros
+        #   are a gap, not a spectrum (the gaps are left out below)
+        mask &= np.isfinite(sci_data) & (sci_data != 0)
         # make the sci_data and wave grid are 1d
         wavegrid2 = wavegrid[mask]
         sci_data2 = sci_data[mask]
     # else we have a 1D array so just need to make sure no NaNs present
     else:
-        # make sure no NaNs present
-        mask = np.isfinite(sci_data)
+        # make sure no NaNs present, and no zeros (as above)
+        mask = np.isfinite(sci_data) & (sci_data != 0)
         # apply mask to wavegrid and sci data
         wavegrid2 = wavegrid[mask]
         sci_data2 = sci_data[mask]
@@ -864,6 +924,35 @@ def rough_ccf_rv(inst: InstrumentsType, wavegrid: np.ndarray,
     # define a mask that only keeps certain index values
     keep_line = index_mask > (rv_max / grid_step) + 2
     keep_line &= index_mask < len(magic_spline) - (rv_max / grid_step) - 2
+    # GAPS IN THE DATA: the spline runs straight across them, and a line
+    #   that slides into one during the scan adds a step to the CCF. A
+    #   template made of spectra that PCA2D masked where its fit had no
+    #   weight (e.g. no data in the blue for a faint red star in the
+    #   visible) can give a model CCF whose minimum sits on the scan's
+    #   edge, hundreds of km/s away: every line window is then placed that
+    #   far from its line, the errors grow several times and files do not
+    #   converge. Only the lines that stay on data over the whole scan are
+    #   kept; a hole of a few samples (a masked column) is not a gap.
+    gap_steps = inst.params.get('ROUGH_CCF_GAP_STEPS', 20)
+    wsort = np.sort(wavegrid2)
+    if len(wsort) > 1 and np.sum(keep_line) > 0:
+        nxt = np.clip(np.searchsorted(wsort, magic_grid), 1, len(wsort) - 1)
+        span = (wsort[nxt] - wsort[nxt - 1]) / wsort[nxt - 1]
+        off_data = span * speed_of_light_ms > gap_steps * grid_step
+        # off data anywhere a line visits during the scan: from
+        #   index - max(istep) to index - min(istep)
+        off_cum = np.concatenate([[0], np.cumsum(off_data)])
+        lo = np.clip(index_mask - istep.max(), 0, len(off_data) - 1)
+        hi = np.clip(index_mask - istep.min(), 0, len(off_data) - 1)
+        on_data = (off_cum[hi + 1] - off_cum[lo]) == 0
+        # the gaps matter only when they leave lines to the CCF: a spectrum
+        #   without any keeps its lines as they were
+        if np.sum(keep_line & on_data) >= 0.1 * np.sum(keep_line):
+            dropped = int(np.sum(keep_line & ~on_data))
+            if dropped:
+                msg = '\t\tCCF ({0}): {1} of {2} lines left out, near gaps'
+                log.general(msg.format(kind, dropped, int(np.sum(keep_line))))
+            keep_line &= on_data
     # only keep the indices and weights within the keep line mask
     index_mask = index_mask[keep_line]
     weight_line = weight_line[keep_line]
@@ -904,6 +993,12 @@ def rough_ccf_rv(inst: InstrumentsType, wavegrid: np.ndarray,
     # record the systemic velocity and the FWHM
     systemic_velocity = gcoeffs[0]
     ccf_ewidth = abs(gcoeffs[1])
+    # a peak on the scan's edge is no peak: said, as everything after it
+    #   (the model velocity places every line window) would be wrong
+    if abs(systemic_velocity) > 0.95 * max(abs(rv_min), abs(rv_max)):
+        wmsg = ('CCF ({0}) peaks at {1:.0f} m/s, on the edge of its scan '
+                '({2:.0f} to {3:.0f} m/s): not a velocity')
+        log.warning(wmsg.format(kind, -systemic_velocity, rv_min, rv_max))
     # fit ccf
     ccf_fit = mp.gauss_fit_s(dvgrid, *gcoeffs)
     # log ccf velocity
@@ -990,7 +1085,9 @@ def get_scaling_ratio(spectrum1: np.ndarray,
 
 def estimate_noise_model(spectrum: np.ndarray, wavegrid: np.ndarray,
                          model: np.ndarray,
-                         noise_sampling_width: float) -> np.ndarray:
+                         noise_sampling_width: float,
+                         npoints_orders: Optional[List[int]] = None,
+                         nstep: int = 4) -> np.ndarray:
     """
     Estimate the noise on spectrum given the model
 
@@ -999,6 +1096,11 @@ def estimate_noise_model(spectrum: np.ndarray, wavegrid: np.ndarray,
     :param model: np.ndarray, the model
     :param noise_sampling_width: float, the width of the window used to sample
                                    the noise.
+    :param npoints_orders: optional, the number of points of the sliding
+                           window for each order (get_velo_scale of each
+                           order of wavegrid), if already known
+    :param nstep: int, number of windows per window width (the windows
+                  are npoints // nstep apart; 4 by default)
 
     :return: np.ndarray, the rms vector for this spectrum give the model
     """
@@ -1013,41 +1115,29 @@ def estimate_noise_model(spectrum: np.ndarray, wavegrid: np.ndarray,
             rms[order_num] = np.full(model.shape[1], fill_value=np.nan)
             continue
         # calculate the number of points for the sliding error rms
-        npoints = get_velo_scale(waveord, noise_sampling_width)
+        if npoints_orders is None:
+            npoints = get_velo_scale(waveord, noise_sampling_width)
+        else:
+            npoints = npoints_orders[order_num]
         # get the residuals between science and model
         residuals = spectrum[order_num] - model[order_num]
-        # get the pixels along the model to spline at (box centers)
-        indices = np.arange(0, model.shape[1], npoints // 4)
-        # store the sigmas
-        sigma = np.zeros_like(indices, dtype=float)
-        # loop around each pixel and work out sigma value
-        for it in range(len(indices)):
-            # get start and end values for this box
-            istart = indices[it] - npoints // 2
-            iend = indices[it] + npoints // 2
-            # fix boundary problems
-            if istart < 0:
-                istart = 0
-            if iend > model.shape[1]:
-                iend = model.shape[1]
-            tmp = residuals[istart: iend]
-            # if more than 50% of the points are valid. If shorter at the
-            # start or end of domain, we compare to npoints rather than the
-            # length of tmp
-            frac_valid = np.sum(np.isfinite(tmp)) / npoints
-            if frac_valid > 0.5:
-                # work out the sigma of this box
-                sigma[it] = mp.estimate_sigma(tmp)
-            # set any zero values to NaN
-            sigma[sigma == 0] = np.nan
+        # robust sigma in boxes of npoints pixels, every npoints // nstep
+        #   pixels (box centers = indices). Boxes with <= 50% valid points
+        #   (compared to npoints, also at the edges) and zero sigmas are
+        #   NaN.
+        indices, sigma = fastmath.noise_model_windows(
+            np.ascontiguousarray(residuals, dtype=float), int(npoints),
+            ESTIMATE_SIGMA_Q_HI, ESTIMATE_SIGMA_Q_LO, int(nstep))
         # mask all NaN values
         good = np.isfinite(sigma)
         # if we have enough points calculate the rms
         if np.sum(good) > 2:
             # get the spline across all indices
-            rms_spline = mp.iuv_spline(indices[good], sigma[good], k=1, ext=1)
+            rms_values = mp.iuv_spline_eval(indices[good], sigma[good],
+                                            np.arange(model.shape[1]),
+                                            k=1, ext=1)
             # apply the spline to the model positions
-            rms[order_num] = rms_spline(np.arange(model.shape[1]))
+            rms[order_num] = rms_values
         # else we don't have a noise model
         else:
             # we fill the rms with NaNs for each pixel
@@ -1055,6 +1145,35 @@ def estimate_noise_model(spectrum: np.ndarray, wavegrid: np.ndarray,
     rms[rms == 0] = np.nan
     # return rms
     return rms
+
+
+def _spline_group(splines: Dict[str, Any], key: str,
+                  members: List[Any]) -> mp.SplineGroup:
+    """
+    The spline group splines[key] (made by spline_template), or a new group
+    of the member splines if the dictionary does not have it
+    """
+    if key in splines:
+        return splines[key]
+    return mp.SplineGroup(members)
+
+
+def _native(array: np.ndarray) -> np.ndarray:
+    """
+    Native byte order version of an array (same dtype precision, same
+    values); FITS data are big-endian. No copy if already native.
+    """
+    array = np.asarray(array)
+    return np.ascontiguousarray(array,
+                                dtype=array.dtype.newbyteorder('='))
+
+
+def _f64(array: np.ndarray) -> np.ndarray:
+    """
+    Native-endian, C-contiguous float64 version of an array (FITS data are
+    big-endian, which numba does not take). No copy if already the case.
+    """
+    return np.ascontiguousarray(array, dtype=np.float64)
 
 
 def bouchy_equation_line(vector: np.ndarray, diff_vector: np.ndarray,
@@ -1119,7 +1238,8 @@ def compute_rv(inst: InstrumentsType, sci_iteration: int,
     # -------------------------------------------------------------------------
     # get the noise model switch
     use_noise_model = inst.params['USE_NOISE_MODEL']
-    # get the pixel hp_width [needs to be in m/s]
+    # the high-pass width in m/s: the parameter HP_WIDTH (km/s) is only
+    #   what the header says when no order has 3 lines (see below)
     hp_width = inst.params['HP_WIDTH'] * 1000
     # get the object science name
     # object_science = inst.params['OBJECT_SCIENCE']
@@ -1164,6 +1284,9 @@ def compute_rv(inst: InstrumentsType, sci_iteration: int,
     else:
         rms = np.sqrt(np.abs(sci_data) + readout_noise ** 2)
     # -------------------------------------------------------------------------
+    # work on a native byte order copy of the science data (FITS data are
+    #   big-endian): same values, no conversion in every operation below
+    sci_data = _native(sci_data)
     # copy science data
     sci_data0 = np.array(sci_data)
     # get the mid exposure time in MJD
@@ -1174,6 +1297,15 @@ def compute_rv(inst: InstrumentsType, sci_iteration: int,
     # instrument specific wave solution --> use instrument method
     wavegrid = inst.get_wave_solution(data=sci_data, header=sci_hdr,
                                       science_filename=science_file)
+    wavegrid = _native(wavegrid)
+    # window size of the noise model in each order (depends on wavegrid only)
+    noise_npoints = []
+    for order_num in range(wavegrid.shape[0]):
+        if np.sum(np.isfinite(wavegrid[order_num])) < 5:
+            noise_npoints.append(None)
+        else:
+            noise_npoints.append(get_velo_scale(wavegrid[order_num],
+                                                noise_sampling_width))
     # loop around orders
     # for order_num in range(sci_data.shape[0]):
     #    # work out the velocity scale
@@ -1189,11 +1321,12 @@ def compute_rv(inst: InstrumentsType, sci_iteration: int,
     inst.params['BERV'] = berv
 
     width = np.zeros(sci_data.shape[0], dtype=int)
-    for order_num in range(sci_data.shape[0]):  # TODO change back to hp_width
+    for order_num in range(sci_data.shape[0]):
         # within each order, we determine the median width of lines and
-        # we define the filtering size as 5x that value. This avoids the
-        # hp_width parameter. We don't expect that derivatives of lines
-        # have a significant impact on that scale length
+        # we define the filtering size as 5x that value (the HP_WIDTH
+        # parameter is not used). We don't expect that derivatives of lines
+        # have a significant impact on that scale length. hp_width ends as
+        # the value of the last order with 3 lines or more
         lines_in_order = np.where((ref_table['ORDER'] == order_num))[0]
 
         if len(lines_in_order) < 3:
@@ -1210,11 +1343,27 @@ def compute_rv(inst: InstrumentsType, sci_iteration: int,
     # Systemic velocity estimate
     # -------------------------------------------------------------------------
     if inst.params['DATA_TYPE'] == 'SCIENCE':
-        # get the velocity estimate from the template (if possible)
-        velo_estimate = get_velo_estimate(systemic_props, mjdate)
-        # deal with first estimate of RV / CCF equivalent width
-        vtot = velo_estimate + systemic_props['VSYS']
+        # the velocity estimate from the velocity box (each spectrum's own,
+        #   whatever template it is measured against), else from the
+        #   template (if possible)
+        boxed = box_estimate(systemic_props, science_file)
+        if boxed is not None:
+            # the box holds LBL's velocity (berv - sys_rv less the model's
+            #   velocity, as written below): its inverse, the model's
+            #   velocity once known (the second file on; within about 100
+            #   m/s on the first)
+            vtot = boxed[0] + (model_velocity if np.isfinite(model_velocity)
+                               else 0.0)
+            msg = ('\tStarting velocity from the velocity box ({0}): '
+                   '{1:.1f} m/s')
+            log.general(msg.format(boxed[1], boxed[0]))
+        else:
+            velo_estimate = get_velo_estimate(systemic_props, mjdate)
+            # deal with first estimate of RV / CCF equivalent width
+            vtot = velo_estimate + systemic_props['VSYS']
         sys_rv, ccf_fwhm = berv - vtot, systemic_props['FWHM']
+        # the CCF e-width (header CCF_EW): the sigma of the Gaussian that
+        #   has the FWHM of the template's CCF, in m/s
         ccf_ewidth = ccf_fwhm / mp.fwhm_value()
     else:
         # for FP files
@@ -1261,6 +1410,17 @@ def compute_rv(inst: InstrumentsType, sci_iteration: int,
     # -------------------------------------------------------------------------
     # a keep mask - for keep good mask lines
     mask_keep = np.ones_like(ref_table['ORDER'], dtype=bool)
+    # lines whose MEANXPIX / MEANBLAZE and RMSRATIO / NPIXLINE / CHI2 values
+    #   in ref_table are set by this file (the others keep the values of a
+    #   previous file)
+    lines_xpix_set = np.zeros(len(ref_table['ORDER']), dtype=bool)
+    lines_stats_set = np.zeros(len(ref_table['ORDER']), dtype=bool)
+    # line indices in each order and line edges (for the line-by-line loop)
+    line_orders = np.asarray(ref_table['ORDER'], dtype=np.int64)
+    order_lines = [np.where(line_orders == order_num)[0]
+                   for order_num in range(sci_data.shape[0])]
+    line_wave_start = _f64(ref_table['WAVE_START'])
+    line_wave_end = _f64(ref_table['WAVE_END'])
     # store number of iterations required to converge
     num_to_converge = 0
     # set up models to spline onto
@@ -1304,6 +1464,20 @@ def compute_rv(inst: InstrumentsType, sci_iteration: int,
         spline_mask = [splines['spline_mask_odd'], splines['spline_mask_even']]
         log.general('\tThe template has left/right asymetry handled '
                     'with odd/even splines')
+    # the same splines grouped for a joint evaluation (template and its
+    #   derivatives share their knots): same values as calling them
+    tgroup = (_spline_group(splines, 'group_odd', [spline[0], dspline[0],
+                                                   d2spline[0], d3spline[0]]),
+              _spline_group(splines, 'group_even', [spline[1], dspline[1],
+                                                    d2spline[1], d3spline[1]]))
+    if 'spline_odd' not in splines:
+        tgroup = (_spline_group(splines, 'group', [spline[0], dspline[0],
+                                                   d2spline[0], d3spline[0]]),) * 2
+    mgroup = (_spline_group(splines, 'group_spline_mask_odd', [spline_mask[0]]),
+              _spline_group(splines, 'group_spline_mask_even', [spline_mask[1]]))
+    if 'spline_odd' not in splines:
+        mgroup = (_spline_group(splines, 'group_spline_mask',
+                                [spline_mask[0]]),) * 2
 
     # set up storage for the dv, d2v, d3v and corresponding rms values
     #    fill with NaNs
@@ -1332,12 +1506,15 @@ def compute_rv(inst: InstrumentsType, sci_iteration: int,
     # starting values for condition on the last_iteration = True/False
     rv_mean = np.inf
     bulk_error = 1.0
+    # the messages of the current iteration: only the last iteration's are
+    #   printed, after the loop, the others scroll past too fast to be read
+    iter_msgs = []
     # loop around iterations
     for iteration in range(compute_rv_n_iters):
         # log iteration
-        log.general('\t' + '-' * 50)
-        log.general('\tIteration {0}'.format(iteration + 1))
-        log.general('\t' + '-' * 50)
+        iter_msgs = ['\t' + '-' * 50]
+        iter_msgs += ['\tIteration {0}'.format(iteration + 1)]
+        iter_msgs += ['\t' + '-' * 50]
         # add to the number of iterations used to converge
         num_to_converge += 1
         # get start time
@@ -1350,6 +1527,9 @@ def compute_rv(inst: InstrumentsType, sci_iteration: int,
             model_offset = float(model_velocity)
         else:
             model_offset = 0
+        # the shift of the model in this iteration (the activity lines are
+        #   measured in its frame)
+        model_shift = -sys_rv - model_offset
         # loop around each order and update model, dmodel, d2model, d3model
         for order_num in range(sci_data.shape[0]):
             # flag whether an order is even or odd
@@ -1359,18 +1539,21 @@ def compute_rv(inst: InstrumentsType, sci_iteration: int,
             if width[order_num] == 0:
                 continue
             # doppler shifted wave grid for this order
-            shift = -sys_rv - model_offset
-            wave_ord = mp.doppler_shift(wavegrid[order_num], shift)
+            wave_ord = mp.doppler_shift(wavegrid[order_num], model_shift)
             # get the blaze for this order
             blaze_ord = blaze[order_num]
+            # template spline and derivatives at these wavelengths (d2 and
+            #   d3 only needed on the last iteration)
+            nspl = 4 if flag_last_iter else 2
+            tvals = tgroup[is_even](wave_ord, nspl)
             # get the low-frequency component out
             model_mask = np.ones_like(model[order_num])
             # add the spline mask values to model_mask (spline mask is 0 or 1)
-            smask = spline_mask[is_even](wave_ord) < 0.99
+            smask = mgroup[is_even](wave_ord)[0] < 0.99
             # set spline mask splined values to NaN
             model_mask[smask] = np.nan
             # RV shift the spline and correct for blaze and add model mask
-            ord_model = spline[is_even](wave_ord) * blaze_ord * model_mask
+            ord_model = tvals[0] * blaze_ord * model_mask
             # push into mask
             model[order_num] = ord_model
             # we are so close in RV with RV_mean<10*sigma that there is no need
@@ -1395,18 +1578,21 @@ def compute_rv(inst: InstrumentsType, sci_iteration: int,
                     lp_wid = int(width[order_num])
                     ratio[order_num] = mp.lowpassfilter(ratio_full, lp_wid, k=3)
                 if order_num == 0:
-                    log.general('\t\tLow-pass match of model to science ratio')
+                    iter_msgs += ['\t\tLow-pass match of model to science '
+                                  'ratio']
 
             model[order_num] *= ratio[order_num]
 
             # if this is the first iteration update model0
             if iteration == 0:
-                # normalization of the local pseudo continuum level of the unblazed
-                # model
-                model0[order_num] = spline[is_even](wave_ord)
+                # the local pseudo-continuum of the unblazed template (norm,
+                #   read by the residual projections): its upper envelope,
+                #   the 95th percentile in boxes of a quarter of the order
+                model0[order_num] = tvals[0]
                 model0[order_num][model0[order_num] == 0] = np.nan
-                lp_wid = model0.shape[1] // 2 # half the blaze length
-                norm[order_num] = mp.lowpassfilter(model0[order_num], lp_wid, k=2)
+                cont_wid = model0.shape[1] // 4
+                norm[order_num] = mp.upper_envelope(model0[order_num],
+                                                    cont_wid)
 
                 # spline the original template and apply blaze
                 model0[order_num] *= blaze_ord
@@ -1426,11 +1612,11 @@ def compute_rv(inst: InstrumentsType, sci_iteration: int,
             # update the other splines
             # track ratio if relevant
             b_ratio[order_num] = blaze_ord * ratio[order_num]
-            dmodel[order_num] = dspline[is_even](wave_ord) * b_ratio[order_num]
+            dmodel[order_num] = tvals[1] * b_ratio[order_num]
             # only do the d2 and d3 stuff if on last iteration
             if flag_last_iter:
-                d2model_ord = d2spline[is_even](wave_ord) * b_ratio[order_num]
-                d3model_ord = d3spline[is_even](wave_ord) * b_ratio[order_num]
+                d2model_ord = tvals[2] * b_ratio[order_num]
+                d3model_ord = tvals[3] * b_ratio[order_num]
                 d2model[order_num] = d2model_ord
                 d3model[order_num] = d3model_ord
                 # deal with residual projection tables if required
@@ -1441,7 +1627,9 @@ def compute_rv(inst: InstrumentsType, sci_iteration: int,
                         # To keep the physical units of the gradient files
                         # (computed on pseudo-continuum normalised spectra),
                         # we need to multiply by the local continuum level
-                        rp_spline = splines[key](wave_ord)# * b_ratio[order_num] / norm[order_num]
+                        rp_spline = _spline_group(
+                            splines, 'group_' + key, [splines[key]])(
+                            wave_ord)[0]  # * b_ratio[order_num] / norm[order_num]
                         # The models are always expressed in terms of the
                         # original spectrum
                         # rblaze = np.nanmedian(sci_data0[order_num] / blaze_ord)
@@ -1454,15 +1642,22 @@ def compute_rv(inst: InstrumentsType, sci_iteration: int,
         # ---------------------------------------------------------------------
         # if we are not using a noise model - estimate the noise
         if not use_noise_model:
-
-            rms = estimate_noise_model(sci_data, wavegrid, model,
-                                       noise_sampling_width)
+            # the noise and the sigma clip of this pass, from the science
+            #   data as read (sci_data0) against the current model: a pixel
+            #   clipped while the model was still away from the spectrum (the
+            #   flanks of deep lines, for a start off in velocity) comes back
+            #   once the model has reached it
+            rms = estimate_noise_model(sci_data0, wavegrid, model,
+                                       noise_sampling_width,
+                                       npoints_orders=noise_npoints,
+                                       nstep=inst.params['NOISE_SAMPLING_NSTEP'])
             # work out the number of sigma away from the model
-            nsig = (sci_data - model) / rms
+            nsig = (sci_data0 - model) / rms
             # mask for nsigma
             with warnings.catch_warnings(record=True) as _:
                 sigmask = np.abs(nsig) > rms_sigclip_thres
-            # apply sigma clip to the science data
+            # the science data of this pass: clipped from the original
+            sci_data = np.array(sci_data0)
             sci_data[sigmask] = np.nan
         else:
             for order_num in range(sci_data.shape[0]):
@@ -1478,24 +1673,25 @@ def compute_rv(inst: InstrumentsType, sci_iteration: int,
         # work out dv line-by-line
         # ---------------------------------------------------------------------
         # get orders
-        orders = ref_table['ORDER']
-        # set these for use/update later
-        nwavegrid = mp.doppler_shift(wavegrid, -sys_rv)
-        # get splines between shifted wave grid and pixel grid
-        wave2pixlist = []
+        orders = line_orders
+        # the wave grid on which the line windows (in the frame of the mask)
+        #   are placed. The model is the template shifted by model_shift,
+        #   and the mask sits model_offset (the model velocity) from the
+        #   template, so the lines of the model, and of the spectrum it
+        #   matches, are at model_shift - model_offset in the frame of the
+        #   mask: the windows follow them and the lines are centred
+        nwavegrid = mp.doppler_shift(wavegrid, model_shift - model_offset)
+        # the wave -> pixel splines of the orders (evaluated at the line
+        #   edges below); orders with too few finite points give NaNs
         xpix = np.arange(model.shape[1])
+        wave2pix_ok = np.ones(wavegrid.shape[0], dtype=bool)
         for order_num in range(wavegrid.shape[0]):
             # deal with too few finite points in wavegrid
             if np.sum(np.isfinite(nwavegrid[order_num])) < 5:
                 emsg = ('Order {0} has too few finite points (<5) in '
                         'wavegrid to spline')
                 log.warning(emsg.format(order_num))
-                nspline = mp.NanSpline(emsg.format(order_num),
-                                       nwavegrid[order_num], xpix)
-                wave2pixlist.append(nspline)
-            else:
-                # spline between wavelength and pixel position
-                wave2pixlist.append(mp.iuv_spline(nwavegrid[order_num], xpix))
+                wave2pix_ok[order_num] = False
         # ---------------------------------------------------------------------
         # debug plot dictionary for plotting later
         if iteration == 0:
@@ -1516,10 +1712,20 @@ def compute_rv(inst: InstrumentsType, sci_iteration: int,
             ccf_weight[mask_snr < 3] = 0
             # absolute depths cannot be greater than 1
             ccf_weight[abs(ccf_weight) > 1] = 0
-            # calculate the rough CCF RV estimate
-            sys_model_rv, ewidth_model = rough_ccf_rv(inst, wavegrid, model,
-                                                      wave_mask, ccf_weight,
-                                                      kind='model')
+            # calculate the rough CCF RV estimate (a model with no data, as
+            #   that of a spectrum with none, or one the CCF cannot fit, has
+            #   no velocity: the file is skipped)
+            if not np.any(np.isfinite(model) & (model != 0)):
+                raise LblNoValidLines('The model has no finite non-zero '
+                                      'value: no CCF of the model')
+            try:
+                sys_model_rv, ewidth_model = rough_ccf_rv(inst, wavegrid,
+                                                          model, wave_mask,
+                                                          ccf_weight,
+                                                          kind='model')
+            except base_classes.LblCurveFitException as e:
+                emsg = 'CCF of the model could not be fitted: {0}'
+                raise LblNoValidLines(emsg.format(e.error))
 
             model_velocity = sys_model_rv - sys_rv
             log.general('\tModel velocity {:.2f} m/s'.format(model_velocity))
@@ -1527,255 +1733,93 @@ def compute_rv(inst: InstrumentsType, sci_iteration: int,
             continue
         # ---------------------------------------------------------------------
         # loop through all lines
-        for line_it in range(0, len(orders)):
-            # get the order number for this line
-            order_num = orders[line_it]
-            # -----------------------------------------------------------------
-            # if line has been flagged as bad (in all but the first iteration)
-            #   skip this line
-            if (iteration != 1) and not (mask_keep[line_it]):
+        #   (a numba kernel: see lbl.core.fastmath.line_loop)
+        # lines visited in this iteration (lines flagged as bad are skipped
+        #   in all but the second iteration)
+        if iteration != 1:
+            visit = np.array(mask_keep)
+        else:
+            visit = np.ones(len(orders), dtype=bool)
+        # pixel position of the line edges: spline between wavelength and
+        #   pixel position of each order (one spline per order)
+        x_start_f = np.full(len(orders), np.nan)
+        x_end_f = np.full(len(orders), np.nan)
+        for order_num in range(len(order_lines)):
+            in_order = order_lines[order_num]
+            if len(in_order) == 0 or not wave2pix_ok[order_num]:
                 continue
-            # -----------------------------------------------------------------
-            # get this orders values (shallow copy)
-            ww_ord = nwavegrid[order_num]
-            sci_ord = sci_data[order_num]
-            wave2pix = wave2pixlist[order_num]
-            rms_ord = rms[order_num]
-            model_ord = model[order_num]
-            dmodel_ord = dmodel[order_num]
-            blaze_ord = blaze[order_num]
-            b_ratio_ord = b_ratio[order_num]
-            norm_ord = norm[order_num]
-            # only do the d2 and d3 stuff if on last iteration
-            if flag_last_iter:
-                d2model_ord = d2model[order_num]
-                d3model_ord = d3model[order_num]
-                # deal with residual projection tables if required
-                if resproj_flag:
-                    # loop around residual project tables
-                    for key in inst.params['RESPROJ_TABLES']:
-                        # add the model for this order
-                        pmodel_ord = proj_model[key]['model'][order_num]
-                        # add to projection_model
-                        proj_model[key]['model_ord'] = pmodel_ord
-            else:
-                d2model_ord = None
-                d3model_ord = None
-            # -----------------------------------------------------------------
-            # get the start and end wavelengths and pixels for this line
-            wave_start = ref_table['WAVE_START'][line_it]
-            wave_end = ref_table['WAVE_END'][line_it]
-            x_start, x_end = wave2pix([wave_start, wave_end])
-            # round pixel positions to nearest pixel
-            x_start, x_end = int(np.floor(x_start)), int(np.floor(x_end))
-            # -----------------------------------------------------------------
-            # boundary conditions
-            if (x_end - x_start) < min_line_width:
-                mask_keep[line_it] = False
-                continue
-            if x_start < 0:
-                mask_keep[line_it] = False
-                continue
-            if x_end > len(ww_ord) - 2:
-                mask_keep[line_it] = False
-                continue
-            # -----------------------------------------------------------------
-            # get weights at the edge of the domain. Pixels inside have a
-            # weight of 1, at the edge, it's proportional to the overlap
-            weight_mask = np.ones(x_end - x_start + 1)
-            # deal with overlapping pixels (before start)
-            if ww_ord[x_start] < wave_start:
-                refdiff = ww_ord[x_start + 1] - wave_start
-                wavediff = ww_ord[x_start + 1] - ww_ord[x_start]
-                weight_mask[0] = 1 - refdiff / wavediff
-            # deal with overlapping pixels (after end)
-            if ww_ord[x_end + 1] > wave_end:
-                refdiff = wave_end - ww_ord[x_end]
-                wavediff = ww_ord[x_end] - ww_ord[x_end - 1]
-                weight_mask[-1] = 1 - (refdiff / wavediff)
-            # get the x pixels
-            xpix = np.arange(x_start, len(weight_mask) + x_start)
-            # get mean xpix and mean blaze for line
-            mean_xpix = mp.nansum(weight_mask * xpix) / mp.nansum(weight_mask)
-            mean_blaze = blaze_ord[(x_start + x_end) // 2]
-            # push mean xpix and mean blaze into ref table
-            ref_table['MEANXPIX'][line_it] = mean_xpix
-            ref_table['MEANBLAZE'][line_it] = mean_blaze
-            # -----------------------------------------------------------------
-            # add to the plots dictionary (for plotting later)
-            if iteration == 1:
+            edges = np.concatenate([line_wave_start[in_order],
+                                    line_wave_end[in_order]])
+            pix_edges = mp.iuv_spline_eval(nwavegrid[order_num], xpix, edges)
+            x_start_f[in_order] = pix_edges[:len(in_order)]
+            x_end_f[in_order] = pix_edges[len(in_order):]
+        # a line with a non-finite edge (an order without a wave solution)
+        #   keeps edges at 0, which the kernel rejects as too narrow
+        visit &= np.isfinite(x_start_f) & np.isfinite(x_end_f)
+        x_start_i = np.zeros(len(orders), dtype=np.int64)
+        x_end_i = np.zeros(len(orders), dtype=np.int64)
+        x_start_i[visit] = np.floor(x_start_f[visit]).astype(np.int64)
+        x_end_i[visit] = np.floor(x_end_f[visit]).astype(np.int64)
+        # residual projection models (only used on the last iteration)
+        if flag_last_iter and resproj_flag:
+            resproj_keys = list(inst.params['RESPROJ_TABLES'].keys())
+            proj_models = np.array([proj_model[key]['model']
+                                    for key in resproj_keys], dtype=float)
+            proj_all = np.array([proj_model[key]['proj']
+                                 for key in resproj_keys], dtype=float)
+            sproj_all = np.array([proj_model[key]['sproj']
+                                  for key in resproj_keys], dtype=float)
+        else:
+            resproj_keys = []
+            proj_models = np.zeros((0, 1, 1))
+            proj_all = np.zeros((0, len(orders)))
+            sproj_all = np.zeros((0, len(orders)))
+        # lines that passed the boundary conditions (for the plot)
+        passed_bounds = np.zeros(len(orders), dtype=bool)
+        # lines whose RMSRATIO / NPIXLINE / CHI2 are set (last iteration)
+        stats_updated = np.zeros(len(orders), dtype=bool)
+        # run the line-by-line loop
+        fastmath.line_loop(iteration, flag_last_iter, orders,
+                           line_wave_start, line_wave_end,
+                           x_start_i, x_end_i, mask_keep,
+                           _f64(nwavegrid), _f64(sci_data), _f64(rms),
+                           _f64(model), _f64(dmodel), _f64(d2model),
+                           _f64(d3model), _f64(blaze), _f64(b_ratio),
+                           _f64(norm), proj_models,
+                           min_line_width, dv, sdv, d0v, sd0v, d2v, sd2v,
+                           d3v, sd3v, frac_line_valid,
+                           ref_table['MEANXPIX'], ref_table['MEANBLAZE'],
+                           ref_table['RMSRATIO'], ref_table['NPIXLINE'],
+                           ref_table['CHI2'], proj_all, sproj_all,
+                           passed_bounds, stats_updated)
+        # keep track of the reference table values set for this file
+        lines_xpix_set |= passed_bounds
+        lines_stats_set |= stats_updated
+        # push the residual projections back
+        for ikey, key in enumerate(resproj_keys):
+            proj_model[key]['proj'] = proj_all[ikey]
+            proj_model[key]['sproj'] = sproj_all[ikey]
+        # add to the plots dictionary (for plotting later)
+        if iteration == 1:
+            for line_it in np.where(passed_bounds)[0]:
+                order_num = orders[line_it]
+                x_start, x_end = x_start_i[line_it], x_end_i[line_it]
                 plot_dict['LINE_ORDERS'] += [order_num]
-                plot_dict['WW_ORD_LINE'] += [ww_ord[x_start:x_end + 1]]
-                plot_dict['SPEC_ORD_LINE'] += [sci_ord[x_start:x_end + 1]]
-                plot_dict['MODEL_ORD_LINE'] += [model_ord[x_start:x_end + 1]]
-            # -----------------------------------------------------------------
-            # derivative of the segment
-            d_seg = dmodel_ord[x_start: x_end + 1] * weight_mask
-
-            # only do the d2 and d3 stuff if on last iteration
-            if flag_last_iter:
-                # keep track of second and third derivatives
-                d2_seg = d2model_ord[x_start: x_end + 1] * weight_mask
-                d3_seg = d3model_ord[x_start: x_end + 1] * weight_mask
-                # deal with residual projection tables if required
-                if resproj_flag:
-                    # loop around residual project tables
-                    for key in inst.params['RESPROJ_TABLES']:
-                        # get model_order projection
-                        pmodel_ord = proj_model[key]['model_ord']
-                        # work out the d_seg for this projection
-                        pd_seg = pmodel_ord[x_start: x_end + 1] * weight_mask
-                        # add to projection_model
-                        proj_model[key]['d_seg'] = pd_seg
-            else:
-                d2_seg, d3_seg = None, None
-            # residual of the segment
-            # TODO -> investigate data type problem
-            # data type should work in the sum below. Does
-            # not happen with SPIRou data
-            sci_seg = sci_ord[x_start:x_end + 1]
-            model_seg = model_ord[x_start:x_end + 1]
-            b_ratio_seg = b_ratio_ord[x_start:x_end + 1]
-            norm_seg = norm_ord[x_start:x_end + 1]
-
-            # keep track of the fraction of each lines that is not finite
-            frac_mask = np.isfinite(sci_ord[x_start:x_end + 1])
-            frac_line_valid[line_it] = np.mean(frac_mask)
-
-            # diff_seg = (sci_seg - model_seg) * weight_mask
-            # work out the sum of the weights of the weight mask
-            sum_weight_mask = np.sum(weight_mask)
-
-            # -----------------------------------------------------------------
-            # This is part of the code we had when we had to subtract
-            #   a mean value for each segment as we high-passed
-            #   - no longer used (remove later)
-
-            # denominator = np.nansum(model_seg ** 2 * weight_mask ** 2)
-            # if (sum_weight_mask != 0) and (denominator != 0):
-            #     # subtract off normalized science sum
-            #     # scisum = mp.nansum(sci_seg * weight_mask)
-            #     # sci_seg = sci_seg - (scisum / sum_weight_mask)
-            #     # subtract off normalized model sum
-            #     # modsum = mp.nansum(model_seg * weight_mask)
-            #     #  model_seg = model_seg - (modsum / sum_weight_mask)
-            #     # to be consistent between the spectrum residuals and model
-            #     # d_sum = mp.nansum(d_seg * weight_mask)
-            #
-            #     # TODO --> check if useful at all
-            #     # TODO -> should be an option to subtraction or not the
-            #     # TODO -> mean line flux
-            #     # d_seg = d_seg# - (d_sum / sum_weight_mask)
-            #     # only do the d2 and d3 stuff if on last iteration
-            #     if flag_last_iter:
-            #         # to be consistent between the spectrum residuals and model
-            #         d2_sum = mp.nansum(d2_seg * weight_mask)
-            #         # to be consistent between the spectrum residuals and model
-            #         d3_sum = mp.nansum(d3_seg * weight_mask)
-            #         # deal with residual projection tables if required
-            #         if resproj_flag:
-            #             # loop around residual project tables
-            #             for key in inst.params['RESPROJ_TABLES']:
-            #                 # get the d_seg value
-            #                 d_seg = proj_model[key]['d_seg']
-            #                 # calculate the sum of the d_seg
-            #                 d_sum = mp.nansum(d_seg * weight_mask)
-            #                 # push into the projection model
-            #                 proj_model[key]['d_sum'] = d_sum
-            # -----------------------------------------------------------------
-            # calculate the difference of this segment (weighted by the mask)
-            # -----------------------------------------------------------------
-            # if we have any NaNs in our segment - reject this segment
-            if np.any(np.isnan(model_seg)):
-                continue
-            # remove any pixels are zero or negative remove segment
-            if np.any(model_seg <= 0):
-                continue
-
-            diff_seg = (sci_seg - model_seg) * weight_mask
-            # work out the sum of the rms
-            sum_rms = np.sum(rms_ord[x_start: x_end + 1] * weight_mask)
-
-            # We remove any segment that has a NaN in its template (any
-            # pixel) or has no valid pixel in the spectrum considered.
-            if not np.isfinite(sum_rms):
-                continue
-
-            # work out the mean rms of a line (float)
-            mean_rms = float(sum_rms / sum_weight_mask)
-
-            # -----------------------------------------------------------------
-            # work out the 1st derivative
-            #    From bouchy 2001 equation, RV error for each pixel
-            # -----------------------------------------------------------------
-            bout = bouchy_equation_line(d_seg, diff_seg, mean_rms)
-            dv[line_it], sdv[line_it] = bout
-
-            if flag_last_iter:
-                # to be consistent between the spectrum residuals and model
-                # -------------------------------------------------------------
-                # work out the 0th derivative
-                #    From bouchy 2001 equation, RV error for each pixel
-                # -------------------------------------------------------------
-                if np.sum(np.isfinite(model_seg)) >= 2:
-                    v1 = np.nanmean(model_seg)
-                    bout = bouchy_equation_line(model_seg - v1, diff_seg,
-                                                mean_rms)
-                    d0v[line_it], sd0v[line_it] = bout
-                # -------------------------------------------------------------
-                # work out the 2nd derivative
-                #    From bouchy 2001 equation, RV error for each pixel
-                # -------------------------------------------------------------
-                bout = bouchy_equation_line(d2_seg, diff_seg, mean_rms)
-                d2v[line_it], sd2v[line_it] = bout
-                # -------------------------------------------------------------
-                # work out the 3rd derivative
-                #    From bouchy 2001 equation, RV error for each pixel
-                # -------------------------------------------------------------
-                bout = bouchy_equation_line(d3_seg, diff_seg, mean_rms)
-                d3v[line_it], sd3v[line_it] = bout
-                # deal with residual projection tables if required
-                if resproj_flag:
-                    # loop around residual project tables
-                    for key in inst.params['RESPROJ_TABLES']:
-                        # get d_seg
-                        pd_seg = proj_model[key]['d_seg']
-                        # calculate the bouchy equation
-                        # Express as a fraction of the model rather than a 'raw'
-                        # value.
-                        # Same for error
-                        frac_diff_seg = np.array(diff_seg)
-                        # mean_rms is a float but we apply a weighting across
-                        # pixels in the line - so we force this into a vector
-                        frac_mean_rms = np.full_like(diff_seg, mean_rms)
-                        # performed on the unblazed, pseudo-continuum normalised
-                        # spectra
-                        frac_diff_seg /= (b_ratio_seg * norm_seg)
-                        frac_mean_rms /= (b_ratio_seg * norm_seg)
-
-                        pbout = bouchy_equation_line(pd_seg, frac_diff_seg,
-                                                     frac_mean_rms)
-                        # push into the projection model
-                        pd_key, psd_key = pbout
-                        if np.isfinite(pd_key) and np.isfinite(psd_key):
-                            # only update if both finite
-                            proj_model[key]['proj'][line_it] = pd_key
-                            proj_model[key]['sproj'][line_it] = psd_key
-
-            # only add stuff to the ref_table if on last iteration
-            if flag_last_iter:
-                # -----------------------------------------------------------------
-                # ratio of expected VS actual RMS in difference of model vs line
-                ref_table['RMSRATIO'][line_it] = mp.nanstd(diff_seg) / mean_rms
-                # effective number of pixels in line
-                ref_table['NPIXLINE'][line_it] = len(diff_seg)
-                # Considering the number of pixels, expected and actual RMS, this
-                #   is the likelihood that the line is actually valid from chi2
-                #   point of view
-                ref_table['CHI2'][line_it] = mp.nansum((diff_seg / mean_rms) ** 2)
+                plot_dict['WW_ORD_LINE'] += [
+                    nwavegrid[order_num][x_start:x_end + 1]]
+                plot_dict['SPEC_ORD_LINE'] += [
+                    sci_data[order_num][x_start:x_end + 1]]
+                plot_dict['MODEL_ORD_LINE'] += [
+                    model[order_num][x_start:x_end + 1]]
         # ---------------------------------------------------------------------
         # get the best etimate of the velocity and update sline
         rv_mean, bulk_error = mp.odd_ratio_mean(dv, sdv)
+        # no line with a valid velocity: nothing to measure in this file
+        if not np.isfinite(rv_mean):
+            emsg = ('No line has a valid velocity (iteration {0}, {1} lines '
+                    'with a finite dv)')
+            raise LblNoValidLines(emsg.format(iteration + 1,
+                                              np.sum(np.isfinite(dv))))
 
         # update rv_mean value with the response curve from template.
         #    An rv_mean value is always under-estimated in absolute value but
@@ -1793,7 +1837,7 @@ def compute_rv(inst: InstrumentsType, sci_iteration: int,
         # log the value
         msg = '\t\tstdev_meas/stdev_pred = {0:.2f}'
         margs = [stddev_nsig]
-        log.general(msg.format(*margs))
+        iter_msgs += [msg.format(*margs)]
         # ---------------------------------------------------------------------
         # get final rv value
         rv_final = np.array(dv + sys_rv - berv + model_offset)
@@ -1810,9 +1854,9 @@ def compute_rv(inst: InstrumentsType, sci_iteration: int,
         msgs += ['RV = {4:.2f} m/s, sigma = {1:.2f} m/s']
         margs = [iteration, bulk_error, -sys_rv, duration, rv_mean,
                  bulk_error]
-        # loop around messages and add to log
+        # loop around messages and add to the iteration's messages
         for msg in msgs:
-            log.general('\t\t' + msg.format(*margs))
+            iter_msgs += ['\t\t' + msg.format(*margs)]
         # ---------------------------------------------------------------------
         if flag_last_iter:
             # break here
@@ -1821,15 +1865,33 @@ def compute_rv(inst: InstrumentsType, sci_iteration: int,
         if np.abs(rv_mean) < (converge_thres * bulk_error):
             msg = '\t\tConverged RV = {0:.2f} m/s, sigma = {1:.2f} m/s'
             margs = [rv_mean, bulk_error]
-            log.general(msg.format(*margs))
+            iter_msgs += [msg.format(*margs)]
 
             # One more iteration
             flag_last_iter = True
+    # print the last iteration's messages only
+    for msg in iter_msgs:
+        log.general(msg)
 
     # -------------------------------------------------------------------------
     # line plot
     # -------------------------------------------------------------------------
     plot.compute_line_plot(inst, plot_dict)
+    # -------------------------------------------------------------------------
+    # differential equivalent widths of the activity lines, against the
+    #   template at the converged velocity (lbl.science.activity_lines)
+    # -------------------------------------------------------------------------
+    if inst.params['DATA_TYPE'] == 'SCIENCE':
+        # the template of the last iteration, without the blaze
+        with warnings.catch_warnings(record=True):
+            template_now = model / b_ratio
+        activity = activity_lines.measure(wavegrid, sci_data0, template_now,
+                                          blaze, rms, model_shift, berv,
+                                          splines.get('template_1d'))
+        activity_lines.log_measured(activity)
+        activity_header = activity_lines.extension_header(science_file)
+    else:
+        activity, activity_header = None, None
     # -------------------------------------------------------------------------
     # update reference table
     # -------------------------------------------------------------------------
@@ -1896,14 +1958,65 @@ def compute_rv(inst: InstrumentsType, sci_iteration: int,
     outputs['RESET_RV'] = reset_rv
     outputs['NUM_ITERATIONS'] = num_to_converge
     outputs['SYSTEMIC_VELOCITY'] = sys_rv
+    # the velocity measured, for the velocity box: the velocity LBL reports
+    #   (berv - sys_rv less the model's velocity; on TOI-904, NIRPS, within
+    #   9 m/s of the template's on the box's scale, 2026-11-24)
+    outputs['BOX_VELOCITY'] = np.nan
+    outputs['BOX_VELOCITY_ERR'] = np.nan
+    if inst.params['DATA_TYPE'] == 'SCIENCE' and np.isfinite(model_velocity):
+        outputs['BOX_VELOCITY'] = float(berv - sys_rv - model_velocity)
+        outputs['BOX_VELOCITY_ERR'] = float(bulk_error)
     outputs['RMSRATIO'] = stddev_nsig
     outputs['CCF_EW'] = ccf_ewidth
-    outputs['HP_WIDTH'] = hp_width
+    # in km/s, as the header key HP_WIDTH says
+    outputs['HP_WIDTH'] = hp_width / 1000
     outputs['TOTAL_DURATION'] = total_time
     outputs['MODEL_VELOCITY'] = model_velocity
+    outputs['LINES_XPIX_SET'] = lines_xpix_set
+    outputs['LINES_STATS_SET'] = lines_stats_set
+    outputs['ACTIVITY'] = activity
+    outputs['ACTIVITY_HEADER'] = activity_header
     # -------------------------------------------------------------------------
     # return reference table and outputs
     return ref_table, outputs
+
+
+def box_for(inst: InstrumentsType) -> Optional[Dict[str, Any]]:
+    """
+    The object's velocity box (lbl.science.velocity_box.read_start), for
+    compute_rv's start: dict(box), None when it holds nothing
+    """
+    from lbl.science import velocity_box
+    try:
+        box = velocity_box.read_start(inst.params['DATA_DIR'],
+                                      inst.params['OBJECT_SCIENCE'])
+    except Exception as exc:                                  # noqa: BLE001
+        log.warning('The velocity box could not be read: {0}'.format(exc))
+        return None
+    if not box['spectra']:
+        return None
+    log.general('Velocity box: {0} spectra, {1}'.format(
+        len(box['spectra']), velocity_box.path(inst.params['DATA_DIR'],
+                                               inst.params['OBJECT_SCIENCE'])))
+    return dict(box=box)
+
+
+def box_estimate(systemic_props: Dict[str, Any], science_file: str):
+    """
+    A spectrum's velocity in the velocity box (box_for): (velocity [m/s],
+    what measured it), None when the box does not hold the spectrum. It is
+    on the scale of LBL's own velocities: compute_rv starts at it plus the
+    model's velocity, and writes back berv - sys_rv less the model's
+    velocity, the velocity LBL reports
+    """
+    from lbl.science import velocity_box
+    found = systemic_props.get('BOX')
+    if not found or not science_file:
+        return None
+    entry = velocity_box.best(found['box'], science_file)
+    if entry is None:
+        return None
+    return float(entry['v']), str(entry.get('by', ''))
 
 
 def get_velo_estimate(systemic_props: Dict[str, Any],
@@ -2050,9 +2163,12 @@ def combine_rv_headers(headers: Dict[str, List[Any]],
         # ---------------------------------------------------------------------
         # otherwise, we need to combine depending on type
         if all(isinstance(x, (int, float)) for x in values):
-            # numerical values - take mean and std
-            mean_val = np.nanmean(values)
-            std_val = np.nanstd(values)
+            # numerical values - take mean and std. A value too large to be
+            #   squared (an ESO sensor's 2.45e198, ESO INS PRES102 VAL)
+            #   makes them inf or NaN, written 'NaN' below: no warning
+            with np.errstate(over='ignore', invalid='ignore'):
+                mean_val = np.nanmean(values)
+                std_val = np.nanstd(values)
             num = len(values)
             # deal with NaNs and infinite values
             if not np.isfinite(mean_val):
@@ -2096,8 +2212,6 @@ def make_rdb_table(inst: InstrumentsType, rdbfile: str,
 
     :return: rdb dict for fits/rdb file data
     """
-    # set function name
-    func_name = __NAME__ + '.make_rdb_table()'
     # get tqdm
     tqdm = base.tqdm_module(inst.params['USE_TQDM'], log.console_verbosity)
     # -------------------------------------------------------------------------
@@ -2110,6 +2224,7 @@ def make_rdb_table(inst: InstrumentsType, rdbfile: str,
     # get fraction of time a line as been measured
     frac_time_meas = inst.params['COMPIL_FRAC_TIME_MEAS']
     # obj_sci = inst.params['OBJECT_SCIENCE']
+    # the CCF e-width of calibration files, in km/s
     ccf_ew_fp = inst.params['COMPIL_FP_EWID']
     # get the threshold of pearson-r likelihood of correlation with BERV
     cut_pearsonr = inst.params['COMPIL_CUT_PEARSONR']
@@ -2251,9 +2366,6 @@ def make_rdb_table(inst: InstrumentsType, rdbfile: str,
         msg = 'Residual projections per band: {0}'
         log.general(msg.format(', '.join([band[0] for band in resproj_bands])))
     ref_good_pix = np.array(good)  # if a calibration, we'll need this later
-    # get columns of rvtable0
-    dv0 = np.array(rvtable0_good['dv'])
-    sdv0 = np.array(rvtable0_good['sdv'])
     # size of arrays
     nby, nbx = len(lblrvfiles), np.sum(good)
     # set up rv and dvrms
@@ -2275,15 +2387,6 @@ def make_rdb_table(inst: InstrumentsType, rdbfile: str,
             proj_model[key]['sproj_arr'] = np.zeros([nby, nbx])
     # store the berv
     berv = np.zeros(len(lblrvfiles))
-    # -------------------------------------------------------------------------
-    # work out for cumulative plot for first file
-    # -------------------------------------------------------------------------
-    # median velocity for first file rv table
-    med_velo = mp.nanmedian(dv0)
-    # work out the best lines (less than 5 sigma)
-    best_mask = sdv0 < np.nanpercentile(sdv0, 5.0)
-    # list for plot storage
-    vrange_all, pdf_all, pdf_fit_all = [], [], []
 
     # -------------------------------------------------------------------------
     # Validate all rvtables
@@ -2362,14 +2465,13 @@ def make_rdb_table(inst: InstrumentsType, rdbfile: str,
         # ---------------------------------------------------------------------
         # Read all lines for this file and load into arrays
         # ---------------------------------------------------------------------
-        # if we don't have a calibration we set the rvs and dvrms from rv table
-        if not flag_calib:
-            dv_arr[row] = rvtable[good]['dv']
-            sdv_arr[row] = rvtable[good]['sdv']
-        # else we calculate it using odd ratio mean
-        else:
-            cal_rv = np.array(rvtable[good]['dv'], dtype=float)
-            cal_dvrms = np.array(rvtable[good]['sdv'], dtype=float)
+        # the line velocities of this file (the DV and SDV extensions)
+        dv_arr[row] = rvtable['dv'][good]
+        sdv_arr[row] = rvtable['sdv'][good]
+        # for a calibration the velocity is their odd ratio mean
+        if flag_calib:
+            cal_rv = np.array(rvtable['dv'][good], dtype=float)
+            cal_dvrms = np.array(rvtable['sdv'][good], dtype=float)
             # estimate using odd ratio mean
             cal_guess, cal_bulk_error = mp.odd_ratio_mean(cal_rv, cal_dvrms)
             # push into rdb_dict
@@ -2387,9 +2489,9 @@ def make_rdb_table(inst: InstrumentsType, rdbfile: str,
                             'key {0}')
                     raise LblException(emsg.format(key))
                 # copy the rvtable array for this residual projection
-                arr = np.array(rvtable[good][key], dtype=float)
+                arr = np.array(rvtable[key][good], dtype=float)
                 # copy the rvtable error array for this residual projection
-                sarr = np.array(rvtable[good]['s' + key], dtype=float)
+                sarr = np.array(rvtable['s' + key][good], dtype=float)
                 # get the guess and bulk error
                 val_guess, val_bulk_error = mp.odd_ratio_mean(arr, sarr)
                 # push into the rdb dictioanry
@@ -2411,13 +2513,13 @@ def make_rdb_table(inst: InstrumentsType, rdbfile: str,
                     rdb_dict[bandkey][row] = bandout[0]
                     rdb_dict['s' + bandkey][row] = bandout[1]
         # get the d2v, sd2v, d3v and sd3v values from table
-        wave_vec = np.array(rvtable[good]['WAVE_START'], dtype=float)
-        contrast = np.array(rvtable[good]['contrast'], dtype=float)
-        scontrast = np.array(rvtable[good]['sig_contrast'], dtype=float)
-        d2v = np.array(rvtable[good]['d2v'], dtype=float)
-        sd2v = np.array(rvtable[good]['sd2v'], dtype=float)
-        d3v = np.array(rvtable[good]['d3v'], dtype=float)
-        sd3v = np.array(rvtable[good]['sd3v'], dtype=float)
+        wave_vec = np.array(rvtable['WAVE_START'][good], dtype=float)
+        contrast = np.array(rvtable['contrast'][good], dtype=float)
+        scontrast = np.array(rvtable['sig_contrast'][good], dtype=float)
+        d2v = np.array(rvtable['d2v'][good], dtype=float)
+        sd2v = np.array(rvtable['sd2v'][good], dtype=float)
+        d3v = np.array(rvtable['d3v'][good], dtype=float)
+        sd3v = np.array(rvtable['sd3v'][good], dtype=float)
         # push these values into array (for saving images later)
         wave_arr[row] = wave_vec
         d2v_arr[row], sd2v_arr[row] = d2v, sd2v
@@ -2440,55 +2542,6 @@ def make_rdb_table(inst: InstrumentsType, rdbfile: str,
         # push into rdb_dict
         rdb_dict['d3v'][row] = d3v_guess
         rdb_dict['sd3v'][row] = d3v_bulk_error
-        # ---------------------------------------------------------------------
-        # if we don't have a calibration add plot values
-        if not flag_calib:
-            # plot specific domain. We use the median velocity of the file
-            # for the plot domain. +-15 km/s to get an idea of residuals.
-            xlim = [med_velo - 15000, med_velo + 15000]
-            # get velocity range
-            vrange = np.arange(xlim[0], xlim[1], 50.0)
-            # storage for probability density function
-            pdf = np.zeros_like(vrange, dtype=float)
-            # mask the rv and dvrms by best_mask
-            best_rv = dv_arr[row][best_mask]
-            best_dvrms = sdv_arr[row][best_mask]
-            # track finite values
-            finite_mask = np.isfinite(best_rv) & np.isfinite(best_dvrms)
-            # loop around each line
-            for line_it in range(len(best_rv)):
-                # only deal with finite masks
-                if finite_mask[line_it]:
-                    # get exponent
-                    part = (vrange - best_rv[line_it]) / best_dvrms[line_it]
-                    # calculate pdf weights
-                    pdf_weight = np.exp(-0.5 * part ** 2)
-                    pdf_weight = pdf_weight / best_dvrms[line_it]
-                    # add to pdf for each vrange
-                    pdf = pdf + pdf_weight
-            # fit the probability density function
-            guess = [med_velo, 500.0, np.max(pdf), 0.0, 0.0]
-            # set specific func name for curve fit errors
-            sfuncname = '{0}.RDB1-ROW[{1}]'.format(func_name, row)
-            # try to compute curve fit
-            try:
-                pdf_coeffs, _ = mp.curve_fit(mp.gauss_fit_s, vrange, pdf,
-                                             p0=guess, funcname=sfuncname)
-                # fit pdf function
-                pdf_fit = mp.gauss_fit_s(vrange, *pdf_coeffs)
-            except base_classes.LblCurveFitException as e:
-                wmsg = 'CurveFit exception - skipping file'
-                wmsg += '\n\tFile = {0}'.format(lblrvfiles[row])
-                wmsg += '\n\tP0 = {0}'.format(e.p0)
-                wmsg += '\n\tFunction = {0}'.format(e.func)
-                wmsg += '\n\tError: {0}'.format(e.error)
-                log.warning(wmsg)
-                # do not add this file
-                continue
-            # append values to plot lists
-            vrange_all.append(vrange)
-            pdf_all.append(pdf)
-            pdf_fit_all.append(pdf_fit)
     # -------------------------------------------------------------------------
     # display missing keys
     if len(missing_keys) > 0:
@@ -2500,17 +2553,6 @@ def make_rdb_table(inst: InstrumentsType, rdbfile: str,
             wmsg = '\t{0}: missing in {1} file(s)'
             log.warning(wmsg.format(missing_key, missing_keys[missing_key]))
 
-    # -------------------------------------------------------------------------
-    # cumulative plot
-    # -------------------------------------------------------------------------
-    # plot if not a calibration
-    if not flag_calib:
-        # construct plot name
-        plot_name = os.path.basename(rdbfile.replace('.rdb', '')) + '_cumul.pdf'
-        plot_path = os.path.join(plot_dir, plot_name)
-        # plot the cumulative plot
-        plot.compil_cumulative_plot(inst, vrange_all, pdf_all,
-                                    pdf_fit_all, plot_path)
     # ---------------------------------------------------------------------
     # First guess at vrad
     # ---------------------------------------------------------------------
@@ -2523,6 +2565,10 @@ def make_rdb_table(inst: InstrumentsType, rdbfile: str,
         for file_it in tqdm(range(dv_arr.shape[0])):
             # use the odd ratio mean to guess vrad and svrad
             orout1 = mp.odd_ratio_mean(dv_arr[file_it], sdv_arr[file_it])
+            # a file without any finite line velocity: its row stays NaN
+            if not np.isfinite(orout1[0]):
+                wmsg = 'No finite line velocity in {0}: its velocities are NaN'
+                log.warning(wmsg.format(lblrvfiles[file_it]))
             # add to output table
             rdb_dict['vrad'][file_it] = orout1[0]
             rdb_dict['svrad'][file_it] = orout1[1]
@@ -2570,13 +2616,20 @@ def make_rdb_table(inst: InstrumentsType, rdbfile: str,
             # find valid velocity measurements
             good1 = np.isfinite(dv_arr[:, line_it])
             per_line_diff = (dv_arr[:, line_it] - rdb_dict['vrad'])
-            # skip if less that 3 valid values for this line
+            # fewer than 3 valid values for this line: in a run of fewer
+            #   than 5 files, the plain mean of its differences to the
+            #   per-epoch velocities (a line seen once has no offset that can
+            #   be told from its velocity: it is kept with an offset of 0);
+            #   in longer runs the line is not used
             if np.sum(good1) < 3:
-                if dv_arr.shape[0] < 5:
-                    per_line_mean[line_it] = np.nanmean(dv_arr[:, line_it])
+                if dv_arr.shape[0] < 5 and np.sum(good1) == 1:
+                    per_line_mean[line_it] = 0.0
+                    per_line_error[line_it] = sdv_arr[good1, line_it][0]
+                elif dv_arr.shape[0] < 5 and np.sum(good1) == 2:
+                    per_line_mean[line_it] = np.nanmean(per_line_diff)
                     # calculate the per line error
-                    part1 = np.nanstd(dv_arr[:, line_it])
-                    part2 = np.sqrt(np.sum(good))
+                    part1 = np.nanstd(per_line_diff)
+                    part2 = np.sqrt(np.sum(good1))
                     per_line_error[line_it] = part1 / part2
                 else:
                     per_line_mean[line_it] = np.nan
@@ -2608,16 +2661,17 @@ def make_rdb_table(inst: InstrumentsType, rdbfile: str,
                 per_line_mean[line_it] = np.nan
                 per_line_error[line_it] = np.nan
                 continue
-            # get the difference and error for each line
+            # the offset of the line from the per-epoch velocities: the
+            #   weighted mean of its differences to them (Artigau et al.
+            #   2022, section 4.7), subtracted from the line in every epoch
+            #   below
             with warnings.catch_warnings(record=True) as _:
                 diff1 = dv_arr[:, line_it] - rdb_dict['vrad']
-                diff1 -= np.nanmedian(diff1)
             # here we avoid having a shallow copy
             err1 = np.array(sdv_arr[:, line_it])
             # try to guess the odd ratio mean
             # noinspection PyBroadException
             try:
-                # also updates dvrms[:,line_it]
                 guess2, bulk_error2 = mp.odd_ratio_mean(diff1, err1)
                 per_line_mean[line_it] = guess2
                 per_line_error[line_it] = bulk_error2
@@ -2626,11 +2680,26 @@ def make_rdb_table(inst: InstrumentsType, rdbfile: str,
                 per_line_mean[line_it] = np.nan
                 per_line_error[line_it] = np.nan
 
-        # normalize the per-line mean to zero
+        # the offsets are relative to the mean of all lines: their weighted
+        #   mean is set to zero, so that removing them leaves the zero point
+        #   of the velocities as it is
         guess3, bulk_error3 = mp.odd_ratio_mean(per_line_mean, per_line_error)
         per_line_mean = per_line_mean - guess3
+        # a line more than 100 times the spread of the offsets away is not
+        #   used at all
         nsig = np.abs(per_line_mean / mp.estimate_sigma(per_line_mean))
         per_line_mean[nsig > 100] = np.nan
+        # ---------------------------------------------------------------------
+        # the plot of the lines: each line's velocity and error bar against
+        #   its wavelength, for one epoch and over all of them
+        plot_name = os.path.basename(rdbfile.replace('.rdb', '')) + '_lines.pdf'
+        plot.compil_lines_plot(inst,
+                               np.array(rvtable0_good['WAVE_START'],
+                                        dtype=float),
+                               dv_arr, sdv_arr, rdb_dict['vrad'],
+                               rdb_dict['svrad'], per_line_mean,
+                               per_line_error, lblrvfiles,
+                               os.path.join(plot_dir, plot_name))
 
         # ---------------------------------------------------------------------
         # Model per line
@@ -2655,8 +2724,8 @@ def make_rdb_table(inst: InstrumentsType, rdbfile: str,
     # -------------------------------------------------------------------------
     # print progress
     log.info('Computing chromatic slope and per-bandpass statistics')
-    # zero filled array
-    lblrv_zeros = np.zeros_like(lblrvfiles, dtype=float)
+    # NaN filled array (a band or region not measured in a file stays NaN)
+    lblrv_nans = np.full(len(lblrvfiles), np.nan)
     # ---------------------------------------------------------------------
     # Update table with vrad/svrad, per epoch values and fwhm/sig_fwhm
     # ---------------------------------------------------------------------
@@ -2715,6 +2784,10 @@ def make_rdb_table(inst: InstrumentsType, rdbfile: str,
             # get valid rv an dv drms
             valid_rv = (rvs_row - rv_per_line_model[0])[good2]
             valid_dvrms = err[good2]
+            # a fit of a slope with its covariance needs 3 lines or more:
+            #   with fewer, the slope stays NaN
+            if np.sum(good2) < 3:
+                break
             # get weights for the np.polyval fit. Do *not* use the square of
             # error bars for weight (see polyfit help)
 
@@ -2772,8 +2845,9 @@ def make_rdb_table(inst: InstrumentsType, rdbfile: str,
 
         ccf_ew_row = rdb_dict[ccf_ew_col][row]
         # TODO -> make this smarter if we have LFC or HC
+        #   (CCF_EW is in m/s, COMPIL_FP_EWID in km/s)
         if ccf_ew_row == 0:
-            ccf_ew_row = float(ccf_ew_fp)
+            ccf_ew_row = float(ccf_ew_fp) * 1000
 
         # work out the fwhm (1 sigma * sigma value)
         d2v = rdb_dict['d2v'][row]
@@ -2786,7 +2860,7 @@ def make_rdb_table(inst: InstrumentsType, rdbfile: str,
         rdb_dict['dW'][row] = dw
         rdb_dict['sdW'][row] = sdw
         # ---------------------------------------------------------------------
-        # calculate the mean full width half max
+        # the FWHM of the template's CCF (from its e-width)
         mean_fwhm = mp.fwhm_value() * ccf_ew_row
         # fwhm_row = mp.fwhm() * (ccf_ew_row + per_epoch_d2v / ccf_ew_row)
         fwhm_row = mean_fwhm + dw / mean_fwhm
@@ -2832,7 +2906,7 @@ def make_rdb_table(inst: InstrumentsType, rdbfile: str,
             tmp_rv = dv_arr[row] - rv_per_line_model[row]
             tmp_err = sdv_arr[row]
         # ---------------------------------------------------------------------
-        # populate columns with zeros (if not present)
+        # populate columns with NaNs (if not present)
         # ---------------------------------------------------------------------
         # loop around the bands
         for iband in range(len(bands)):
@@ -2849,9 +2923,9 @@ def make_rdb_table(inst: InstrumentsType, rdbfile: str,
                 svrad_colname = 'svrad_{0}{1}'.format(*cargs)
                 # add new column if not present
                 if vrad_colname not in rdb_dict:
-                    rdb_dict[vrad_colname] = lblrv_zeros.copy()
+                    rdb_dict[vrad_colname] = lblrv_nans.copy()
                 if svrad_colname not in rdb_dict:
-                    rdb_dict[svrad_colname] = lblrv_zeros.copy()
+                    rdb_dict[svrad_colname] = lblrv_nans.copy()
         # ---------------------------------------------------------------------
         # loop around the bands
         for iband in range(len(bands)):
@@ -2881,8 +2955,8 @@ def make_rdb_table(inst: InstrumentsType, rdbfile: str,
                 # get the finite points
                 finite_mask = np.isfinite(tmp_err[comb_mask])
                 finite_mask &= np.isfinite(tmp_rv[comb_mask])
-                # deal with not having enough values (half of total being
-                #    non finite)
+                # deal with not having enough values (fewer than a tenth of
+                #    the lines finite)
                 if np.sum(finite_mask) < np.sum(comb_mask) / 10:
                     continue
                 # deal with not having enough points in general (min = 5)
@@ -2952,6 +3026,12 @@ def make_rdb_table2(inst: InstrumentsType, rdb_table: Table) -> Table:
     # add any column pairs that don't conform to this
     wmean_pairs['fwhm'] = 'sig_fwhm'
     wmean_pairs['contrast'] = 'sig_contrast'
+    # text columns that hold numbers (averaged per epoch, as numbers)
+    numeric_text = dict()
+    for colname in rdb_table.colnames:
+        numbers = _numbers_in_text(rdb_table[colname])
+        if numbers is not None and colname not in wmean_pairs:
+            numeric_text[colname] = numbers
     # -------------------------------------------------------------------------
     # log progress
     log.info('Producing LBL RDB 2 table')
@@ -2969,27 +3049,37 @@ def make_rdb_table2(inst: InstrumentsType, rdb_table: Table) -> Table:
             # if column requires wmean, combine value and error
             if colname in wmean_pairs:
                 # get value and error for this udate
-                vals = itable[colname]
-                errs = itable[wmean_pairs[colname]]
-                # get error^2
-                errs2 = errs ** 2
-                # deal with all nans
-                if np.sum(np.isfinite(errs2)) == 0:
+                vals = np.array(itable[colname], dtype=float)
+                errs = np.array(itable[wmean_pairs[colname]], dtype=float)
+                # the observations that measured it: finite value and a
+                #   finite, positive error (an unmeasured value does not
+                #   count, whatever it holds)
+                measured = np.isfinite(vals) & np.isfinite(errs) & (errs > 0)
+                # deal with none measured
+                if np.sum(measured) == 0:
                     value = np.nan
                     err_value = np.nan
                 else:
-                    # get 1/error^2
-                    with warnings.catch_warnings(record=True) as _:
-                        value = mp.nansum(vals / errs2) / mp.nansum(1 / errs2)
-                        err_value = np.sqrt(1 / mp.nansum(1 / errs2))
-                    # push into table
+                    # weighted mean with 1/error^2
+                    errs2 = errs[measured] ** 2
+                    value = (mp.nansum(vals[measured] / errs2) /
+                             mp.nansum(1 / errs2))
+                    err_value = np.sqrt(1 / mp.nansum(1 / errs2))
+                # push into table
                 rdb_dict2[colname].append(value)
                 rdb_dict2[wmean_pairs[colname]].append(err_value)
             # -----------------------------------------------------------------
             # if not vrad or svrad then try to mean the column or if not
             #   just take the first value
             elif colname not in wmean_pairs.values():
-                # do not try to do a mean on strings (its stupid)
+                # numbers written as text (an airmass read as a string from
+                #   the header): the mean of their finite values
+                if colname in numeric_text:
+                    with warnings.catch_warnings(record=True) as _:
+                        rdb_dict2[colname].append(np.nanmean(
+                            numeric_text[colname][epoch_mask]))
+                    continue
+                # do not try to do a mean on strings: the first value
                 if isinstance(itable[colname][0], str):
                     rdb_dict2[colname].append(itable[colname][0])
                     continue
@@ -2998,10 +3088,12 @@ def make_rdb_table2(inst: InstrumentsType, rdb_table: Table) -> Table:
                     if itable[colname].mask[0]:
                         rdb_dict2[colname].append(np.nan)
                         continue
-                # try to produce the mean of rdb table
+                # try to produce the mean of rdb table (of its finite
+                #   values: a header key missing in one file is NaN there)
                 # noinspection PyBroadException
                 try:
-                    rdb_dict2[colname].append(np.mean(itable[colname]))
+                    with warnings.catch_warnings(record=True) as _:
+                        rdb_dict2[colname].append(np.nanmean(itable[colname]))
                 except Exception as _:
                     rdb_dict2[colname].append(itable[colname][0])
     # ---------------------------------------------------------------------
@@ -3015,6 +3107,29 @@ def make_rdb_table2(inst: InstrumentsType, rdb_table: Table) -> Table:
     # ---------------------------------------------------------------------
     # return rdb table
     return rdb_table2
+
+
+def _numbers_in_text(values) -> Optional[np.ndarray]:
+    """
+    A text column of the rdb table as numbers, if all its values read as
+    numbers and its finite values are not all the same (a header value
+    written as a string, such as an airmass), else None (real text, or a
+    name such as an object called 10700)
+
+    :param values: the column
+
+    :return: np.ndarray of floats or None
+    """
+    if len(values) == 0 or not isinstance(values[0], str):
+        return None
+    try:
+        numbers = np.array([float(value) for value in values])
+    except (TypeError, ValueError):
+        return None
+    finite = numbers[np.isfinite(numbers)]
+    if len(finite) == 0 or np.all(finite == finite[0]):
+        return None
+    return numbers
 
 
 def make_drift_table(inst: InstrumentsType, rdb_table: Table) -> Table:
@@ -3368,11 +3483,6 @@ def get_stellar_models(inst: InstrumentsType, model_dir: str
     # get stellar model file
     modelfile = params['STELLAR_MODEL_FILE']
     # -------------------------------------------------------------------------
-    # get the output path for the wave file
-    wavefile_outdir = str(model_dir)
-    # get the outpth path for the model files
-    modelfile_outdir = str(model_dir)
-    # -------------------------------------------------------------------------
     # get instrument specific format dictionary
     fkwargs = inst.get_stellar_model_format_dict(params)
     # -------------------------------------------------------------------------
@@ -3380,40 +3490,65 @@ def get_stellar_models(inst: InstrumentsType, model_dir: str
     wavefile_url = (wave_url + wavefile).format(**fkwargs)
     modelfile_url = (model_url + modelfile).format(**fkwargs)
     # -------------------------------------------------------------------------
-    # get the full output paths (including files)
-    wavefile_outfile = os.path.join(wavefile_outdir, wavefile)
-    model_outfile = os.path.join(modelfile_outdir, modelfile)
-    # get the full wave output file and model output file
-    out_wavefile = wavefile_outfile.format(**fkwargs)
-    out_model = model_outfile.format(**fkwargs)
+    # get the full wave output file and model output file, in models/phoenix
+    out_wavefile = io.model_path(str(model_dir), 'phoenix',
+                                 wavefile.format(**fkwargs))
+    out_model = io.model_path(str(model_dir), 'phoenix',
+                              modelfile.format(**fkwargs))
     # -------------------------------------------------------------------------
-    # check if we already have the wave file
-    if not os.path.exists(out_wavefile):
-        # print that we are downloading wave file
-        msg = 'Downloading model wave file. \n\t{0}'
-        log.general(msg.format(wavefile_url))
-        # get wave file (now format cards)
-        wget.download(wavefile_url, out=out_wavefile)
-    else:
-        # print that we are downloading wave file
-        msg = 'Found model wave file. \n\t{0}'
-        log.general(msg.format(out_wavefile))
+    # the sources, in order: LBL's mirror, then the original site. The mirror
+    #   has the same paths from HiResFITS/ on, under STELLAR_MIRROR_URL, and
+    #   its files (trimmed and gzipped) have their own names. A wave file and
+    #   a model always come from the same source: trimmed and untrimmed files
+    #   differ in length, and the two are paired by index
+    sources = []
+    mirror_url = params.get('STELLAR_MIRROR_URL', None)
+    mirror_suffix = params.get('STELLAR_MIRROR_SUFFIX', None)
+    anchor = 'HiResFITS/'
+    if (mirror_url not in (None, '', 'None') and mirror_suffix
+            and anchor in wavefile_url and anchor in modelfile_url):
+        pair = []
+        for url in (wavefile_url, modelfile_url):
+            folder, name = url[url.index(anchor):].rsplit('/', 1)
+            name = name.replace('.fits', mirror_suffix)
+            pair += [mirror_url.rstrip('/') + '/' + folder + '/' + name,
+                     io.model_path(str(model_dir), 'phoenix', name)]
+        sources.append(['the mirror'] + pair)
+    sources.append(['the original site', wavefile_url, out_wavefile,
+                    modelfile_url, out_model])
     # -------------------------------------------------------------------------
-    # check if we already have the model
-    if not os.path.exists(out_model):
-        # print that we are downloading model file
-        msg = 'Downloading model spectrum. \n\t{0}'
-        log.general(msg.format(modelfile_url))
-        # get wave file (now format cards)
-        wget.download(modelfile_url, out=out_model)
-    else:
-        # print that we are downloading model file
-        msg = 'Found model spectrum. \n\t{0}'
-        log.general(msg.format(out_model))
+    # a pair already on disk is used as it is, whichever source it came from
+    chosen = None
+    for source in sources:
+        if os.path.exists(source[2]) and os.path.exists(source[4]):
+            chosen = source
+            msg = 'Found model wave file and spectrum. \n\t{0}\n\t{1}'
+            log.general(msg.format(source[2], source[4]))
+            break
+    # otherwise the first source that has both files
+    errors = []
+    for source in sources if chosen is None else []:
+        name, wave_src, wave_out, model_src, model_out = source
+        try:
+            for url, out in ((wave_src, wave_out), (model_src, model_out)):
+                if not os.path.exists(out):
+                    msg = 'Downloading model file from {0}. \n\t{1}'
+                    log.general(msg.format(name, url))
+                    wget.download(url, out=out)
+        except Exception as exc:                              # noqa: BLE001
+            errors.append('{0}: {1}: {2}'.format(name, type(exc).__name__,
+                                                  exc))
+            log.warning('Could not get the stellar model from ' + errors[-1])
+            continue
+        chosen = source
+        break
+    if chosen is None:
+        emsg = 'The stellar model could not be downloaded:\n\t{0}'
+        raise LblException(emsg.format('\n\t'.join(errors)))
     # -------------------------------------------------------------------------
     # load the model wave file and the model spectrum
-    m_wavemap = io.load_fits(out_wavefile)
-    m_spectrum = io.load_fits(out_model)
+    m_wavemap = io.load_fits(chosen[2])
+    m_spectrum = io.load_fits(chosen[4])
     # -------------------------------------------------------------------------
     # model wavemap is in Angstrom -> convert to nm
     m_wavemap = m_wavemap / 10.0
@@ -3439,12 +3574,11 @@ def find_mask_lines(inst: InstrumentsType, template_table: Table) -> Table:
     if not inst.params['USE_SAVGOL_TEMPLATE']:
         t_flux = np.array(template_table['flux'])
         # smooth the spectrum to avoid lines that coincide with small-scale noise
-        #   excursion
+        #   excursion: the mean of the 5 points centred on each point
         t_flux_tmp = np.zeros_like(t_flux)
         for offset in range(-2, 3):
             t_flux_tmp += np.roll(t_flux, offset)
-        # copy over original vector
-        t_flux = np.array(t_flux_tmp)
+        t_flux = t_flux_tmp / 5.0
         # find the first and second derivative of the flux
         dflux = np.gradient(t_flux)
         ddflux = np.gradient(dflux)
@@ -3459,9 +3593,10 @@ def find_mask_lines(inst: InstrumentsType, template_table: Table) -> Table:
         t_snr[np.isinf(t_snr)] = np.nan
     # -------------------------------------------------------------------------
     # lines are regions there is a sign change in the derivative of the flux
-    #   we also have some checks for NaNs
+    #   between points i and i + 1; we also have some checks for NaNs, with
+    #   the second derivative at i, where the weight is read
     cond1 = np.sign(dflux[1:]) != np.sign(dflux[:-1])
-    cond2 = np.isfinite(ddflux[1:])
+    cond2 = np.isfinite(ddflux[:-1])
     cond3 = np.isfinite(dflux[1:])
     cond4 = np.isfinite(dflux[:-1])
     # get the position where all these condition are True
@@ -3694,7 +3829,9 @@ def significant_extrema(wavegrid: np.ndarray, flux: np.ndarray,
              crossing of the derivative), 2. its wavelength [nm], 3. its kind
              (+1 maximum, -1 minimum)
     """
-    zvalues = dflux / sigma_dflux
+    # infinite or NaN where sigma_dflux is zero, a hole as below
+    with warnings.catch_warnings(record=True) as _:
+        zvalues = dflux / sigma_dflux
     # the template has holes (NaN): an extremum is never declared across one
     valid = np.isfinite(zvalues) & np.isfinite(flux)
     # storage for the outputs
@@ -3817,12 +3954,17 @@ def find_mask_lines_significant(inst: InstrumentsType, template_table: Table,
     # -------------------------------------------------------------------------
     # uncertainty of each point of the template
     sigma_template = template_uncertainty(inst, template_table, template_hdr)
-    # the window of the savgol filter lbl_template applied, and the
-    #   coefficients of its first derivative
-    window = savgol_window_of_template(inst, template_table)
-    _, coeffs = mp.gaussian_weighted_savgol_coeffs(window, 3, 1)
-    # the uncertainty of the derivative, times MASK_EDGE_NOISE_FACTOR
-    sigma_dflux = derivative_uncertainty(sigma_template, coeffs)
+    if 'eflux_savgol_d1' in template_table.colnames:
+        # the template gives it (TEMPLATE_METHOD = BSD: the uncertainty of
+        #   the slope of its local polynomials, fitted on the pixels)
+        sigma_dflux = np.array(template_table['eflux_savgol_d1'])
+    else:
+        # the window of the savgol filter lbl_template applied, and the
+        #   coefficients of its first derivative
+        window = savgol_window_of_template(inst, template_table)
+        _, coeffs = mp.gaussian_weighted_savgol_coeffs(window, 3, 1)
+        sigma_dflux = derivative_uncertainty(sigma_template, coeffs)
+    # times MASK_EDGE_NOISE_FACTOR
     sigma_dflux = sigma_dflux * inst.params['MASK_EDGE_NOISE_FACTOR']
     # print the quality of the template
     with warnings.catch_warnings(record=True) as _:
@@ -3871,19 +4013,202 @@ def find_mask_lines_significant(inst: InstrumentsType, template_table: Table,
     return table
 
 
+#: a mask line whose weight is more than this many times the median is cut:
+#:   10 for the lines between maxima, 50 for the significant extrema, whose
+#:   strongest real lines reach about 30 (masks of PROXIMA, GJ1 and HD 189733,
+#:   NIRPS: what is above 50 is, but for one line, at the noisy red end
+#:   beyond 1820 nm, up to 33 000 times the median)
+MASK_WEIGHT_MAX = 10.0
+MASK_WEIGHT_MAX_SIGNIFICANT = 50.0
+
+
+def cut_excessive_weights(line_table: Table, significant: bool):
+    """
+    A mask's lines less those of excessive weight: more than
+    MASK_WEIGHT_MAX_SIGNIFICANT (significant extrema) or MASK_WEIGHT_MAX
+    (lines between maxima) times the median absolute weight. Such a weight
+    is a spike of the template, not a line, and would take the mask.
+
+    :param line_table: astropy Table, the lines (w_mask)
+    :param significant: bool, whether the lines are significant extrema
+
+    :return: (the table kept, how many lines were cut, the limit)
+    """
+    weight = np.abs(np.asarray(line_table['w_mask'], dtype=float))
+    limit = (MASK_WEIGHT_MAX_SIGNIFICANT if significant
+             else MASK_WEIGHT_MAX) * np.nanmedian(weight)
+    keep = weight < limit
+    return line_table[keep], int(np.sum(~keep)), float(limit)
+
+
+#: the template against the model: a grid step of 0.5 km/s, the model
+#:   smoothed to 3 km/s FWHM, both high-passed over 100 km/s, a template
+#:   sample whose high-passed ln f is beyond 0.5 not used
+SYSVEL_STEP_KMS = 0.5
+SYSVEL_MODEL_FWHM_KMS = 3.0
+SYSVEL_HIGHPASS_KMS = 100.0
+SYSVEL_CLIP = 0.5
+
+
+def template_systemic_velocity(t_wave: np.ndarray, t_flux: np.ndarray,
+                               m_wavemap: np.ndarray, m_spectrum: np.ndarray,
+                               dv_max: float = 200.0, bands=None):
+    """
+    The velocity of the star of a template against a model spectrum at
+    rest, from the cross-correlation of their fluxes: both in ln(flux) on
+    a grid uniform in ln(wavelength) of SYSVEL_STEP_KMS, high-passed (less
+    a running median over SYSVEL_HIGHPASS_KMS), the model smoothed to
+    SYSVEL_MODEL_FWHM_KMS. Only the nominal photometric bandpasses count
+    (astro.bands: u g r i z y J H K), so that the telluric bands between
+    them and a template's noisy ends outside them (NIRPS beyond 1809 nm)
+    have no say; within them, the template's missing samples and those
+    whose high-passed ln f is beyond SYSVEL_CLIP (a deep telluric line, a
+    spike) count for nothing. Every shift at once by FFT, the peak refined by a
+    parabola through its three highest points. Positive: the template's
+    lines are redshifted against the model's.
+
+    The whole template is used rather than the mask's lines: the mask of
+    significant extrema holds many minima that are noise or blends, and
+    weighs each by its second derivative, so that a few spikes of a
+    template's noisy end (PROXIMA, NIRPS: three lines near 1830 nm with
+    hundreds to tens of thousands of times the median weight) made the
+    lines' CCF a comb of equal dips, and the velocity +157 km/s instead of
+    the star's -21.
+
+    :param t_wave, t_flux: the template [nm] (NaN where it has none)
+    :param m_wavemap, m_spectrum: the model [nm], at rest
+    :param dv_max: float, the shifts searched, +-dv_max km/s
+    :param bands: list of astro.Band, the bandpasses used (astro.bands)
+
+    :return: (velocity [km/s], the velocities and the CCF normalised to
+             1 at its peak, the peak's significance in robust sigmas)
+    """
+    t_wave = np.asarray(t_wave, dtype=float)
+    t_flux = np.asarray(t_flux, dtype=float)
+    good = np.isfinite(t_wave) & np.isfinite(t_flux) & (t_flux > 0)
+    lo = max(np.min(t_wave[good]), np.min(m_wavemap))
+    hi = min(np.max(t_wave[good]), np.max(m_wavemap))
+    reference = sysvel_reference(lo, hi, m_wavemap, m_spectrum, bands=bands)
+    return sysvel_ccf(t_wave, t_flux, reference, dv_max=dv_max)
+
+
+def sysvel_reference(lo: float, hi: float, m_wavemap: np.ndarray,
+                     m_spectrum: np.ndarray, bands=None) -> Dict[str, Any]:
+    """
+    The model of template_systemic_velocity, made ready once for the CCF of
+    any number of spectra on lo to hi [nm]: the grid uniform in
+    ln(wavelength) of SYSVEL_STEP_KMS, the model's ln(flux) there smoothed to
+    SYSVEL_MODEL_FWHM_KMS and high-passed (less a running median over
+    SYSVEL_HIGHPASS_KMS), and the samples within the photometric bands
+
+    :return: dict(grid, step, model, inband)
+    """
+    from scipy.ndimage import gaussian_filter1d, median_filter
+    step = np.arctanh(SYSVEL_STEP_KMS / mp.speed_of_light)
+    grid = np.exp(np.arange(np.log(lo), np.log(hi), step))
+    model = np.interp(grid, m_wavemap, np.log(np.clip(m_spectrum, 1e-30,
+                                                      None)))
+    model = gaussian_filter1d(model, SYSVEL_MODEL_FWHM_KMS / 2.3548
+                              / SYSVEL_STEP_KMS)
+    window = int(SYSVEL_HIGHPASS_KMS / SYSVEL_STEP_KMS) | 1
+    model = model - median_filter(model, window, mode='nearest')
+    inband = np.zeros(grid.size, dtype=bool)
+    for band in (astro.bands if bands is None else bands):
+        inband |= (grid >= band.minimum) & (grid <= band.maximum)
+    if not inband.any():
+        raise ValueError('the template has no sample in a photometric band')
+    model -= np.mean(model)
+    return dict(grid=grid, step=step, model=model, inband=inband,
+                window=window)
+
+
+def sysvel_ccf(t_wave: np.ndarray, t_flux: np.ndarray,
+               reference: Dict[str, Any], dv_max: float = 200.0):
+    """
+    The velocity of a spectrum (or a template) against the model of
+    sysvel_reference, as template_systemic_velocity measures it: the
+    spectrum's ln(flux) on the reference's grid, high-passed, its missing
+    samples, those beyond SYSVEL_CLIP, outside its own range or outside the
+    photometric bands counting for nothing; every shift at once by FFT, the
+    peak refined by a parabola through its three highest points. Positive:
+    the spectrum's lines are redshifted against the model's.
+
+    :return: (velocity [km/s], the velocities and the CCF normalised to 1 at
+             its peak, the peak's significance in robust sigmas)
+    """
+    from scipy.ndimage import median_filter
+    grid, step = reference['grid'], reference['step']
+    t_wave = np.asarray(t_wave, dtype=float)
+    t_flux = np.asarray(t_flux, dtype=float)
+    good = np.isfinite(t_wave) & np.isfinite(t_flux) & (t_flux > 0)
+    # the spectrum, and where it has a sample on both sides of the grid's
+    #   (a gap is not bridged); the grid beyond its ends counts for nothing
+    order = np.argsort(t_wave[good])
+    tw, tl = t_wave[good][order], np.log(t_flux[good][order])
+    tmpl = np.interp(grid, tw, tl)
+    idx = np.clip(np.searchsorted(tw, grid), 1, tw.size - 1)
+    gap = (tw[idx] - tw[idx - 1]) / grid > 3 * step
+    gap |= (grid < tw[0]) | (grid > tw[-1])
+    tmpl = tmpl - median_filter(tmpl, reference['window'], mode='nearest')
+    bad = gap | (np.abs(tmpl) > SYSVEL_CLIP) | ~reference['inband']
+    tmpl[bad] = 0.0
+    if not np.any(~bad):
+        raise ValueError('the spectrum has no usable sample in a '
+                         'photometric band')
+    tmpl[~bad] -= np.mean(tmpl[~bad])
+    model = reference['model']
+    size = 1 << int(np.ceil(np.log2(2 * grid.size)))
+    corr = np.fft.irfft(np.fft.rfft(tmpl, size)
+                        * np.conj(np.fft.rfft(model, size)), size)
+    nlag = int(np.ceil(np.arctanh(dv_max / mp.speed_of_light) / step))
+    lags = np.arange(-nlag, nlag + 1)
+    ccf = corr[lags % size]
+    k = int(np.argmax(ccf))
+    if 0 < k < lags.size - 1:
+        y0, y1, y2 = ccf[k - 1], ccf[k], ccf[k + 1]
+        frac = 0.5 * (y0 - y2) / (y0 - 2 * y1 + y2)
+    else:
+        frac = 0.0
+    velocity = mp.speed_of_light * np.tanh((lags[k] + frac) * step)
+    dvs = mp.speed_of_light * np.tanh(lags * step)
+    spread = 1.4826 * np.median(np.abs(ccf - np.median(ccf)))
+    signif = (ccf[k] - np.median(ccf)) / spread if spread > 0 else np.nan
+    return float(velocity), dvs, ccf / ccf[k], float(signif)
+
+
 def mask_systemic_velocity(inst: InstrumentsType, line_table: Table,
                            m_wavemap: np.ndarray,
-                           m_spectrum: np.ndarray) -> float:
+                           m_spectrum: np.ndarray,
+                           template_table: Optional[Table] = None) -> float:
     """
-    Measure the systemic velocity of a mask compared to a model
+    Measure the systemic velocity of a mask compared to a model: from the
+    template's flux against the model when the template is given
+    (template_systemic_velocity), from the mask's lines otherwise
 
     :param inst: the instrument class
     :param line_table: astropy table, the table of lines
     :param m_wavemap: np.ndarray, the 1D model wave map
     :param m_spectrum: np.ndarray, the 1D model flux spectrum
+    :param template_table: astropy table, the template (wavelength, flux)
 
     :return: float, the systemic velocity
     """
+    if template_table is not None:
+        sys_vel, dvs, ccf, signif = template_systemic_velocity(
+            template_table['wavelength'], template_table['flux'], m_wavemap,
+            m_spectrum)
+        msg = ('System velocity for {0} is {1:.3f} km/s (the template '
+               'against the model, the peak at {2:.1f} sigma)')
+        log.general(msg.format(inst.params['OBJECT_COMPARISON'], sys_vel,
+                               signif))
+        if not signif > 5:
+            wmsg = ('The template correlates poorly with the model ({0:.1f} '
+                    'sigma): its systemic velocity, {1:.3f} km/s, is '
+                    'doubtful')
+            log.warning(wmsg.format(signif, sys_vel))
+        # the plot shows a dip at the velocity, as the lines' CCF did
+        plot.mask_plot_ccf(inst, dvs, 1.0 - ccf, sys_vel)
+        return sys_vel
     # get tqdm
     tqdm = base.tqdm_module(inst.params['USE_TQDM'], log.console_verbosity)
     # create a spline of the model spectrum
@@ -3916,12 +4241,22 @@ def mask_systemic_velocity(inst: InstrumentsType, line_table: Table,
     ccf = ccf / np.polyval(ccf_coeffs[0], dvs)
     # -------------------------------------------------------------------------
     # find the exact position of the minimum
-    pix_min = np.argmin(ccf)
-    pstart, pend = pix_min - 1, pix_min + 2
-    # fit a quadratic
-    fit_coeffs = np.polyfit(dvs[pstart:pend], ccf[pstart:pend], 2)
-    # work out the systemic velocity
-    sys_vel = -0.5 * fit_coeffs[1] / fit_coeffs[0]
+    pix_min = int(np.argmin(ccf))
+    if pix_min in (0, len(dvs) - 1):
+        # a minimum on an edge of the range has no point on one side to fit
+        #   a parabola through: the velocity is that edge (the mask is
+        #   shifted by it and its header carries it, so the two agree)
+        sys_vel = float(dvs[pix_min])
+        wmsg = ('The CCF of the mask against the model has its minimum on '
+                'the edge of the {0:.0f} to {1:.0f} km/s range: systemic '
+                'velocity set to {2:.0f} km/s')
+        log.warning(wmsg.format(dvs[0], dvs[-1], sys_vel))
+    else:
+        pstart, pend = pix_min - 1, pix_min + 2
+        # fit a quadratic
+        fit_coeffs = np.polyfit(dvs[pstart:pend], ccf[pstart:pend], 2)
+        # work out the systemic velocity
+        sys_vel = -0.5 * fit_coeffs[1] / fit_coeffs[0]
     # display system velocity
     msg = 'System velocity for {0} is {1:.3f} km/s'
     log.general(msg.format(inst.params['OBJECT_COMPARISON'], sys_vel))

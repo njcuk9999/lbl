@@ -15,8 +15,10 @@ import traceback
 from lbl.core import base
 from lbl.core import base_classes
 from lbl.core import io
+from lbl.core import provenance
 from lbl.instruments import select
 from lbl.resources import lbl_misc
+from lbl.science import activity_lines
 from lbl.science import general
 from lbl.science import plot
 
@@ -75,7 +77,8 @@ def main(**kwargs):
                     params=args, plogger=log)
     # run __main__
     try:
-        namespace = __main__(inst)
+        with io.fast_fits_config():
+            namespace = __main__(inst)
     except LblException as e:
         tbmsg = traceback.format_exc()
         emsg = '{0}\n\nTraceback:\n{1}'
@@ -141,7 +144,22 @@ def __main__(inst: InstrumentsType, **kwargs):
     # -------------------------------------------------------------------------
     # Step 3: Produce RDB file (.rdb and .fits)
     # -------------------------------------------------------------------------
-    if os.path.exists(rdbfile1) and inst.params['SKIP_DONE']:
+    # the activity lines of each spectrum are columns of the rdb
+    #   (lbl.science.activity_lines): a science rdb without these columns
+    #   is compiled again
+    science = inst.params['DATA_TYPE'] == 'SCIENCE'
+    outdated = science and not activity_lines.rdb_has_activity(rdbfile1)
+    # the token of the lblrv files compiled (provenance): a table compiled
+    #   from other files (spectra added, removed or measured again) is
+    #   compiled again, and with it the report
+    inputs_token = provenance.token(lblrv_files)
+    current = provenance.is_current(rdbfile1, inputs_token)
+    if os.path.exists(rdbfile1) and not current:
+        msg = ('File {0} was compiled from other lblrv files than the {1} '
+               'there now: compiling again')
+        log.general(msg.format(rdbfile1, len(lblrv_files)))
+    if os.path.exists(rdbfile1) and inst.params['SKIP_DONE'] and \
+            not outdated and current:
         # log file exists and we are skipping
         msg = 'File {0} exists, we will read it. To regenerate use --skip'
         margs = [rdbfile1]
@@ -155,6 +173,9 @@ def __main__(inst: InstrumentsType, **kwargs):
                                                       lblrv_files, plot_dir)
         # get the rdb table out of rdb data
         rdb_table = rdb_data['RDB']
+        # the activity lines of each spectrum, as columns
+        if science:
+            activity_lines.add_to_rdb(rdb_table, lblrv_files)
         # plot here based on table (not required when loading)
         plot.compil_binned_band_plot(inst, rdb_table)
         # log creation of rdb table
@@ -168,6 +189,8 @@ def __main__(inst: InstrumentsType, **kwargs):
         else:
             rdbfitsfile = rdbfile1.replace('.rdb', '.fits')
             log.general('Skipping {0}'.format(rdbfitsfile))
+        # and what it was compiled from (provenance)
+        provenance.record(rdbfile1, inputs_token, len(lblrv_files))
 
     # -------------------------------------------------------------------------
     # Step 4: Produce binned (per-epoch) RDB file

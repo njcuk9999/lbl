@@ -1,0 +1,499 @@
+# PCA2D: the nominal configuration
+# ---------------------------------------------------------------------------
+# Three layers, merged in this order, later winning:
+#
+#   1. `general`          everything that does not depend on the instrument
+#   2. the instrument     what does: the PCA2D_* parameters of the
+#                         instrument's LBL class (lbl/core/parameters.py,
+#                         lbl/instruments/*.py), its wavelength domain, its
+#                         resolving power and LBL's photometric bands
+#                         (Instrument.pca2d_settings)
+#   3. `objects.<NAME>`   anything one target needs and the others do not
+#
+# Adding an instrument is giving its LBL class its PCA2D_* parameters, not
+# editing this file or any of PCA2D's code.
+
+general:
+
+  input:
+    directory: data         # the input ROOT. One run reads
+                            # <directory>/<object>/ and writes nothing there,
+                            # so this can be a shared or read-only archive.
+                            # --data-dir overrides it for one run.
+    # format, pattern (the files read), to_observer and nightly_stack come
+    # from the instrument's LBL class (PCA2D_* parameters)
+    max_files: null         # a small number here makes a fast dry run
+    min_order_finite_fraction: 0.05
+    blaze_min_frac: 0.05    # reject a pixel where the blaze has fallen below
+                            # this fraction of its order's peak
+                            # nightly_stack (from the instrument's class):
+                            # auto, true or false. Coadding a night is a MEMORY
+                            # decision and never a modelling one: every exposure
+                            # is registered with its own BERV before it is
+                            # added, so nothing is smeared either way, and
+                            # fitting the individual spectra is strictly more
+                            # information. `auto` weighs the fit's footprint
+                            # against output.max_memory_gb and coadds only if it
+                            # would not otherwise fit.
+    bundle_berv: 0.1        # WITH STACKING, EACH NIGHT CUT INTO BUNDLES of at
+    bundle_minutes: null    # most this BERV range (km/s), this many minutes
+    bundle_max: null        # or this many exposures, each bundle one row of
+                            # the fit. The cube is in the observer's frame, so
+                            # a coadd smears the star by its BERV range
+                            # (hundreds of m/s over a night-long sequence),
+                            # and its sky changes with the airmass. 0.1 km/s
+                            # keeps an ordinary visit of a few exposures (a
+                            # few tens of m/s) one row. null: whole nights.
+                            # Without stacking (nightly_stack: false) they do
+                            # nothing.
+
+  output:
+    directory: outputs      # the output ROOT. Everything a run produces lands
+                            # in <directory>/<object>/<n_star>-<n_earth>/: the
+                            # resolved config, the bases, the PDF, and the
+                            # corrected spectra under `corrected/`.
+                            # --out-dir overrides it for one run.
+    fits_directory: null    # EMPTY ON PURPOSE: this is a path on ONE machine,
+                            # and a path on one machine has no business in a
+                            # configuration everybody clones. Set it in the
+                            # window, which remembers it per machine and blanks
+                            # it when the disk is not there.
+                            #
+                            # What it does: where a run's products are KEPT. Each run folder
+                            # (outputs/<object>/<tag>) is ONE link to the same
+                            # path under this one, made before the run writes
+                            # anything, so the corrected spectra, the fit's
+                            # components and the figures land there directly.
+                            # So do LBL's folders, all but lbl/science: it is
+                            # made of links, and an exFAT disk cannot hold one.
+                            # null keeps everything local. If the disk is not
+                            # mounted the run STOPS, rather than quietly fill
+                            # the internal disk again.
+    model_directory: outputs/lbl/models
+                            # where LBL keeps its models, tapas_lbl.fits among
+                            # them. Used by the instruments that have NO
+                            # telluric transmission in their files (read
+                            # through their LBL class): pca2d evaluates LBL's
+                            # TAPAS model there at the exposure's airmass,
+                            # which gives it the equivalent of the Recon of an
+                            # APERO t.fits. Empty, the transmission is 1
+                            # everywhere and the cuts that depend on it
+                            # remove nothing, which a campaign's report says
+                            # explicitly.
+    cache_directory: cache  # rebuildable intermediates, and deliberately not
+                            # under the output root: a cube costs twenty
+                            # minutes and does not depend on where a run's
+                            # products are asked to go, so pointing --out-dir
+                            # somewhere new must not orphan it.
+    use_cache: true
+    max_memory_gb: 16.0
+    # windows: centre:width in nm, the regions each run draws, from the
+    # instrument's LBL class (PCA2D_WINDOWS). Written as quoted text: YAML 1.1
+    # reads an unquoted 1220:4 as the base-60 number 73204.
+
+  domain:
+    grid_source: magic      # lambda_i = wave0 * exp(i * dv / c). On a
+                            # log-uniform grid a Doppler shift is a pure
+                            # translation, which is what lets the star basis be
+                            # carried into each exposure's frame by an exact
+                            # operator instead of an interpolation.
+    smart_dv: false         # WHERE dv COMES FROM. false: the number below.
+                            # true: the data, and THE NUMBER BELOW IS NOT USED,
+                            # whatever it says. It is measured as the finest
+                            # pixel step in the first spectrum sampled at 70% of
+                            # its own width, which is all a resampling has to
+                            # guarantee, and a number in place of `true` is that
+                            # fraction. For pixels of about 2.3 km/s this
+                            # gives dv = 1.58 against the 0.5 below: three
+                            # times fewer samples, three times less memory, and
+                            # a fit faster by about as much. The measured step
+                            # is written back as domain.pixel_dv, and dv is
+                            # rounded DOWN to 10 m/s so that a wavelength
+                            # solution which moved by a hair between two
+                            # reductions does not re-key the cube.
+    dv: 0.5                 # km/s per sample. Read ONLY when smart_dv is false.
+                            # With smart_dv true this line is dead, and the run
+                            # says so rather than leaving it to be believed;
+                            # `dv: null` is the honest way to write it then.
+    # wave_min, wave_max and wave0 are the instrument's (wavemin and wavemax
+    # of its LBL class), and the bands are LBL's (lbl.core.astro.bands).
+
+  registration:
+    frame: observer         # NOT a free choice: the two-frame fit does its own
+                            # BERV shifting, and a pre-shifted cube would leave
+                            # it nothing to shift.
+    target_berv: 0.0
+    spline_order: 3
+    mask_threshold: 0.999
+    orbits: []              # THE STAR'S FRAME FOLLOWS ITS COMPANIONS when this
+                            # holds their Keplerian orbits (period [d], k [m/s],
+                            # e, omega [deg], tp or t0 [BJD], the format of
+                            # lbl/resources/planets/*.yaml): every shift into the
+                            # star's frame is then the BERV composed
+                            # relativistically with their velocity at the
+                            # exposure's BJD, so a planet's reflex motion is not
+                            # left for the observer components to follow (they
+                            # can take a sizeable part of K). LBL's PLANETS
+                            # option fills it per object; the BERV itself is
+                            # kept as berv_bary, the velocity as vstar [km/s].
+                            # Empty: the BERV alone
+
+  highpass:
+    method: savgol
+    width_kms: 100          # Savitzky-Golay width in km/s, so it filters a line
+                            # the same way whatever the grid step. The window in
+                            # samples is derived from it: 201 at dv = 0.5. A
+                            # config that sets `window` (samples) instead
+                            # keeps it.
+    polyorder: 2
+    mode: log_sub           # ln(f) - savgol(ln(f))
+
+  quality:
+    min_snr: 1.0
+    require_positive_flux: true
+    max_nan_fraction: 0.9
+    max_sky_ratio: 4.0      # drop a sample where the sky emission LINES the
+                            # pipeline subtracted (the sky less its smooth
+                            # background, a running minimum over 51 pixels)
+                            # were more than this many times the stellar flux:
+                            # a smooth thermal background at the red end of K
+                            # is not masked. null keeps everything.
+    isolated_window: 3      # drop a valid sample that has a gap within this many
+                            # samples on BOTH sides. It passed every cut but its
+                            # neighbourhood did not, so its high pass came from a
+                            # filter window mostly filled by interpolation.
+    min_rjd: null
+    max_rjd: null
+    # drs_modes: the instrument modes kept (PCA2D_DRS_MODES of the
+    # instrument's LBL class), null for all; a list of groups (lists) keeps
+    # the group most of the files are in (HARPS: HAM or EGGS)
+
+  weights:
+    mode: photon
+    snr_pixel_scale: 1.0
+    ln_clip_low: -0.5
+    ln_clip_high: null
+    sigma_floor_frac: 0.0
+    telluric_mode: recon
+    telluric_ramp_zero: 0.5
+    telluric_ramp_one: 1.0
+    telluric_file: null
+    telluric_power: 2.0
+    telluric_min_transmission: null
+    empirical_noise_box: 201  # samples. Measures the noise from the
+                              # sample-to-sample scatter and keeps the LARGER of
+                              # that and the photon estimate.
+                              #
+                              # Not a refinement. Where the THERMAL background
+                              # dominates (the red end of the K band), those
+                              # photons were counted, so they carry their own
+                              # Poisson
+                              # noise, and the pipeline subtracts their MEAN and
+                              # not their variance: the noise stays in the data
+                              # after the signal it belonged to has gone. A
+                              # photon sigma computed from what is left
+                              # describes a spectrum that was never recorded,
+                              # and it calls the noisiest part of the detector
+                              # the quietest, by a large factor. The
+                              # sample-to-sample scatter cannot make that
+                              # mistake: it measures what is there.
+    min_good_fraction: 0.2
+
+  twoframe:
+    n_star: 0               # components anchored in the STELLAR rest frame.
+                            # ZERO, and not a tuning knob: an amplitude in front
+                            # of a term in a logarithm is an EXPONENT on the
+                            # flux, and an exponent on a star's mean spectrum
+                            # describes no star. The star is the per-parity
+                            # spectrum below (mean: star), taken out with a
+                            # coefficient of exactly 1; a component beside it
+                            # only adds a second static template with an
+                            # arbitrary normalisation. Raise it to 2 or more
+                            # only to LOOK at variability, and read the
+                            # correlation table before believing it.
+                            # n_earth, the components anchored in the OBSERVER
+                            # frame, is the instrument's (PCA2D_N_EARTH)
+    mean: star              # one star-frame spectrum per parity, taken out once
+                            # before the fit, and no observer-frame mean: the
+                            # correction divides out the observer block alone.
+                            # (offset: a one-shot per-parity observer-frame
+                            # offset, divided out with the observer block;
+                            # iterate: per-parity means in both frames,
+                            # re-estimated every sweep, which does not
+                            # converge on real campaigns)
+    star_basis: spline      # the star as one cubic B-spline, evaluated at every
+                            # exposure's shifted positions and updated exactly.
+                            # `grid` (the Lanczos kernel and the normal
+                            # diagonal) is the approximate alternative
+    template: false         # the one-shot star-frame median of the older
+                            # modes; ignored by mean: iterate
+    iters: 16
+    order: star_first
+    tie_parities: true
+    max_mad: 10.0           # rejection threshold in ROBUST SIGMAS, 1.4826 x MAD
+    max_mad_rounds: 2
+    noise_model: false      # true: weights from the noise of the fit's
+                            # residuals (photon scale, modal and additive
+                            # terms, pca2d.noise), the fit made again with
+                            # them; false keeps the photon weights
+    clip: 3.0
+    min_snr_frac: 0.5
+    dtype: float32          # storage for the two (rows, samples) arrays the fit
+                            # lives in. float32 halves them, which is what makes
+                            # fitting every exposure possible instead of nightly
+                            # means; every weighted sum accumulates in float64
+                            # whatever this says.
+    shift: lanczos
+    kernel_halfwidth: 8
+    gap_guard: true
+    leakage: true
+    chunk: null
+    template_berv_bin: 3000
+    template_berv_min_entries: 3
+    velocity_term: false    # OFF by default, as a check on what it does; true
+                            # (or --velocity-term) fits ONE VELOCITY PER
+                            # EXPOSURE beside the components, as the derivative
+                            # of the reconstructed star carried to that
+                            # exposure's BERV. On a grid uniform in velocity
+                            # that derivative is a plain np.gradient, which is
+                            # one more reason the grid is built that way.
+                            #
+                            # It is there to keep the star's own motion OUT of
+                            # the observer block. The star is never exactly
+                            # where the BERV alone puts it: it has a planet and
+                            # it has activity, and the carry leaves a residual
+                            # of its own. That residual has one shape, f', and
+                            # several free vectors with an amplitude per
+                            # exposure will describe it. Dividing that block
+                            # back out then moves the star's lines, and when the
+                            # star has a real signal the correction subtracts
+                            # the very thing it was run to reveal.
+                            #
+                            # Fitted, never divided out: taking it out of the
+                            # data would erase the signal. The amplitude is
+                            # written to the corrected files as PCASTR_V.
+    velocity_min_transmission: 0.95
+                            # WHERE the shift is measured: only on columns that
+                            # are inside a photometric band AND whose telluric
+                            # transmission stays above this in 90% of the
+                            # exposures, read from the Recon the cube carries on
+                            # its own grid. Both halves matter. The bands are
+                            # LBL's (lbl.core.astro.bands), cut to the
+                            # instrument's domain, so a band the instrument
+                            # does not reach is simply not there. And a column
+                            # whose transmission collapses on a bad night is a
+                            # column where the flux is atmosphere: a velocity
+                            # fitted there is fitted to the wrong thing, and
+                            # comes out larger than the velocity LBL measures.
+                            # 0 keeps the band cut and drops the transmission
+                            # one.
+
+  lbl:                      # running LBL on the result, which is the point of
+                            # correcting anything. Both objects are set up, the
+                            # spectra as delivered and the corrected ones, as
+                            # two objects in one LBL tree, so the velocities can
+                            # be read side by side rather than in two runs
+                            # somebody has to remember to line up. LBL runs in
+                            # the environment PCA2D runs in, the one LBL is
+                            # installed in.
+    prepare: true           # write lbl_config.yaml and run_lbl.py beside the
+                            # run's other outputs, and symlink both sets of
+                            # spectra into LBL's science folders
+    run: true               # and actually run LBL. That is hours, so it is
+                            # asked for: `true` here, or --run-lbl for one run.
+    directory: null         # LBL's DATA_DIR. null is `lbl` under the output
+                            # ROOT (output.directory or --out-dir), before a
+                            # run name or a variant adds its level: one tree
+                            # for every run under that root, since the
+                            # delivered object's LBL is the same for all of
+                            # them and hours to make, whatever folder the run
+                            # was started from. Point it at an existing LBL
+                            # tree (--lbl-dir, or the window's LBL field) and
+                            # that tree is used.
+    suffix: _PCA2D_{tag}    # what the corrected object is called next to the
+                            # delivered one: STAR and STAR_PCA2D_s1-o7.
+                            # `{tag}` is the run's component counts, and it is
+                            # in the default for a reason: without it, two runs
+                            # at different component counts put their corrected
+                            # spectra in ONE LBL science folder, and LBL's glob
+                            # measures the mixture without a word.
+    before: true            # measure the delivered spectra too. Leaving this
+                            # off measures the correction against nothing.
+    after: true
+    star_template: false    # false: the corrected object is measured against
+                            # the template LBL builds from the corrected
+                            # spectra themselves. Against the fit's star
+                            # template instead, the line widths LBL fits and
+                            # the error per exposure grow: whatever the fit's
+                            # template lacks, LBL notices it and pays for it
+                            # per line.
+                            #
+                            # true writes the fit's star at its mean amplitude,
+                            # each order parity with its own residual mean, by
+                            # LBL's own writer where LBL looks for it, so LBL's
+                            # template step finds it and skips. One LBL built
+                            # for that object is never replaced.
+    strpca: true            # with two or more star components, the ones past
+                            # the first go to LBL as RESPROJ tables STRPCA2..N,
+                            # the way its DTEMP gradients do: the rdb gets each
+                            # exposure's projection on them, and its error.
+    dtemp: auto             # LBL's temperature-gradient projection, DTEMP<T>,
+                            # on both objects, for the report's before/after.
+                            # auto: the table (3000 to 6000 K by 500) nearest
+                            # the star's Teff; a number: nearest that; false:
+                            # none. First among the RESPROJ tables, since this
+                            # LBL divides the residual in place for each and
+                            # only the first is right; with STRPCA tables too,
+                            # false puts STRPCA2 first again.
+    teff: auto             # the target's effective temperature, which LBL
+                            # needs to choose the stellar model its mask comes
+                            # from, and stops without. `auto` reads it from the
+                            # spectra: APERO writes it as OBJTEMP on the
+                            # primary header and PP_TEFF on the science one. A
+                            # number here overrides the header, and the run
+                            # says so when the two disagree.
+    template: null          # OBJECT_COMPARISON. null means each object builds
+                            # its own template, which is what makes the two
+                            # velocity series comparable: a shared template
+                            # would be one ruler that fits neither.
+    steps: [template, mask, compute, compile]
+    link: symlink           # symlink or copy. A few hundred spectra are tens of
+                            # gigabytes and they already exist twice. A disk
+                            # that cannot hold a link gets copies whatever this
+                            # says, and the run says so at the top; the one
+                            # that can is found by making one, not by the name
+                            # of its filesystem.
+    input_file: null        # LBL's glob inside a science folder. null keeps
+                            # LBL's own '*.fits', which is what BOTH sets need:
+                            # the corrected files carry the run's tag in their
+                            # names, so a narrower glob could quietly find none
+                            # of them.
+
+  correct:
+    n_star: 0               # star components divided out of the corrected file.
+                            # ZERO on purpose: with no template the first star
+                            # component IS the star, and dividing it out would
+                            # flatten the spectrum a velocity code is about to
+                            # measure. Only what is fixed in the observer's
+                            # frame comes off.
+    n_earth: null           # null means every observer component the fit has
+    excursion_nsig: null    # THE UNIT IS AN EXCURSION, NOT A SAMPLE. One sample
+    excursion_elements: 2.0 # beyond 3 sigma is noise: 0.27% of pure noise is.
+                            # A run of samples leaning the same way over a
+                            # line's width is not. So every window from one
+                            # sample up to excursion_elements resolution
+                            # elements is judged by the aggregate significance
+                            # of its sum,
+                            #
+                            #   Z(w) = |sum of z| / sqrt(V(w))
+                            #
+                            # and flagged, whole, beyond excursion_nsig sigmas.
+                            #
+                            # V(w) IS MEASURED, NEVER w: the grid oversamples
+                            # the detector pixel, and the registration and the
+                            # high pass correlate neighbours further. With a
+                            # residual whose neighbours correlate at 0.9, four
+                            # samples at 3 sigma are about 3.2 sigma and not 6,
+                            # because they are one pixel; over two resolution
+                            # elements (four pixels), a flat 3.2 sigma bump
+                            # reaches 6, which is four INDEPENDENT pixels at 3
+                            # sigma: the rule of thumb, with the arithmetic
+                            # done (outliers.noise_correlation,
+                            # window_variance).
+                            #
+                            # 6.0 is the threshold this was built for; null
+                            # (off) by default. Header: PCA2XSIG, PCA2XWID,
+                            # PCA2XRHO.
+    bias_nsig: 10.0         # THE BIAS ANCHORED IN THE OBSERVER FRAME.
+    bias_elements: 2.0      # clip_weights compares each exposure TO THE OTHER
+                            # EXPOSURES at the same wavelength, so a residual
+                            # present in all of them is an outlier in none. The
+                            # mean over the exposures, on the other hand, gains
+                            # sqrt(N) in significance, and reveals whole badly
+                            # corrected lines (methane and water). A column
+                            # whose MEAN residual, summed over bias_elements
+                            # resolution elements, exceeds bias_nsig sigmas
+                            # leaves ALL the exposures. A lower threshold masks
+                            # a larger part of the domain; the width matters
+                            # little.
+                            # Header: PCA2BSIG, PCA2BWID, PCA2BCOL.
+    nsig_cut: 3.0           # WITH the bias above: the two axes see different
+                            # things and add up. The cut sees the accidents of
+                            # one exposure, the bias what is anchored in the
+                            # observer frame. A lower cut removes more, and
+                            # starts to bite into the star's own signal.
+                            #
+                            # NaN every sample whose residual (panel 5 of the
+                            # sequence figure: the data less everything the fit
+                            # models) is beyond this many running robust
+                            # sigmas, 1.4826 MAD over highpass.window samples.
+                            # The count goes in the header as PCA2RNAN. null
+                            # keeps them all.
+    column_frac: 0.10       # AND THEN THE WHOLE COLUMN. With nsig_cut set, the
+    column_chi2: 1.5        # residual divided by that local sigma is a z, so
+                            # the exposures can be compared column by column in
+                            # the OBSERVER's frame. A column where more than
+                            # column_frac of them is clipped AND whose
+                            # survivors' reduced chi2 is still above
+                            # column_chi2 is dropped from EVERY exposure: no
+                            # exposure can describe it, so it is a defect, a
+                            # telluric line the correction does not reach or a
+                            # sky residual, not a measurement of the star.
+                            # Both conditions, not either.
+                            #
+                            # The numbers come from simulations of pure
+                            # Gaussian noise (outliers.py): it gives a reduced
+                            # chi2 of 0.973 after a 3 sigma clip, never above
+                            # 1.27 over 4096 columns, and never more than 2.2%
+                            # of exposures clipped, so 10% cannot be met by
+                            # noise. Together they catch nearly every column
+                            # given twice its neighbours' noise and none of the
+                            # good ones. Header: PCA2CFRC, PCA2CCHI, PCA2CCOL.
+                            # null in either leaves the columns in.
+    column_min_rows: 10     # fewer exposures of a parity than this: no verdict
+    shrink: true            # divide each observer component out only where it
+                            # is significant at that column, all exposures
+                            # together: Q_ji times max(0, 1 - 1/z^2), z its
+                            # significance with every row's own weight, the
+                            # weights scaled by the fit's reduced chi2
+                            # (pca2d.shrink). Where it goes to zero the file
+                            # keeps its delivered flux. PCA2SHRK
+    weight: velocity        # THE METRIC THE AMPLITUDES ARE MEASURED IN when
+                            # they are refitted for a file. `flux`: every sample
+                            # as the fit saw it. `velocity`: every sample
+                            # weighted by the star's own derivative there,
+                            # (dT/dv)^2, since what a contaminant does to a
+                            # radial velocity IS its overlap with that
+                            # derivative, and a contaminant flat where the star
+                            # has structure moves no line. It implies a refit,
+                            # and it changes only how b is MEASURED: what is
+                            # divided out, which samples are blanked and the
+                            # shrinkage below are untouched. The two give
+                            # velocities of the same quality; `velocity` is the
+                            # default on principle.
+    velocity_floor: 0.05    # with weight: velocity, what a sample carrying no
+                            # velocity information keeps, as a fraction of the
+                            # mean. Zero would leave a component that lives only
+                            # where the star is flat with no amplitude at all
+    mask: common            # which samples a corrected file blanks. `exposure`
+                            # blanks the ones that exposure's own fit gave no
+                            # weight, so every epoch carries a different set of
+                            # lines, which is scatter in the velocities even
+                            # with nothing divided out. `common` blanks a sample
+                            # in every exposure as soon as one of them gave it
+                            # no weight (or fewer than the instrument's
+                            # PCA2D_MASK_SHARE of them did): one line set for
+                            # the whole campaign. `none` keeps the delivered
+                            # flux there instead.
+    shrink_smooth: false    # with shrink: average z^2 over one resolution
+                            # element first, so a line is judged over its width
+    smooth_components: []   # observer components (1-based) to smooth by LBL's
+                            # template filter over one resolution element, and
+                            # then shrink, before dividing out: for the ones
+                            # that are mostly noise
+
+# ---------------------------------------------------------------------------
+# Anything one target needs and the others do not. Keys here are OBJECT names
+# and match --object. Everything is optional; most targets need nothing.
+# ---------------------------------------------------------------------------
+objects: {}
