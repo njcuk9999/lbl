@@ -1278,6 +1278,8 @@ def get_urlfile(url: str, name: str, savepath: str, required: bool = True):
             wget.download(url, savepath)
             log.general('\nDownloaded {0} file.'.format(name))
         except Exception as e:
+            if os.path.exists(savepath):
+                os.remove(savepath)
             if not required:
                 msg = 'Skipped {0} file. Missing from server.'
                 margs = [name]
