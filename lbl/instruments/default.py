@@ -1341,6 +1341,59 @@ class Instrument:
                     drsobjn=keys('KW_DRSOBJN'),
                     teff=keys('KW_TEMPERATURE'))
 
+    def write_pca2d_corrected(
+            self, science_file: str, outpath: str, factor: np.ndarray,
+            header_updates: Dict[str, Tuple[Any, str]],
+            history: Optional[List[str]] = None) -> None:
+        """
+        Write a copy of `science_file` at `outpath`, its flux multiplied
+        by `factor` wherever this instrument's file holds it, every
+        other field (wavelengths, blaze, provenance...) untouched: the
+        corrected file keeps this instrument's own native format and is
+        read back by `load_science_file` exactly as the original was,
+        so nothing downstream (lbl_compute, lbl_compile...) has to know
+        a correction was applied at all.
+
+        `factor` is the LBL-level flux's own multiplier, same shape as
+        load_science_file's flux (a NaN blanks that sample): not the
+        corrected flux itself, since what the file holds is not always
+        that flux but is always proportional to it, sample by sample
+        (science_flux_column). `header_updates` is {key: (value,
+        comment)}, added to the file's own header/metadata; `history`
+        lines are appended to it. This default implementation is FITS:
+        every instrument whose science file is not FITS (MaroonX)
+        overrides it.
+
+        :param science_file: str, the file PCA2D is correcting
+        :param outpath: str, where to write the corrected copy
+        :param factor: np.ndarray, multiplies the flux, same shape
+        :param header_updates: dict, {key: (value, comment)}
+        :param history: list of str, HISTORY lines to add
+
+        :return: None, writes outpath
+        """
+        from lbl.pca2d import readers as pca2d_readers
+        from lbl.pca2d.io import robust_open
+        with robust_open(science_file) as hdulist:
+            out = fits.HDUList([hdu_it.copy() for hdu_it in hdulist])
+        flux_ref, _ = self.load_science_file(science_file)
+        flux_ref = np.atleast_2d(np.asarray(flux_ref, dtype=float))
+        place = pca2d_readers.flux_place(self, science_file, flux_ref)
+        if place is None:
+            emsg = ('{0}: cannot find where the flux is in the file, so'
+                   ' nothing is written rather than writing in the wrong'
+                   ' place')
+            eargs = [os.path.basename(science_file)]
+            raise base_classes.LblPCA2DException(emsg.format(*eargs))
+        pca2d_readers.scale_flux(out, place, factor)
+        head = out[0].header
+        for key, (value, comment) in header_updates.items():
+            head[key] = (value, comment)
+        for line in history or []:
+            head.add_history(line)
+        out.writeto(outpath, overwrite=True)
+        out.close()
+
     def get_mask_systemic_vel(self, mask_file: str) -> float:
         """
         Get the systemic velocity in m/s of the mask

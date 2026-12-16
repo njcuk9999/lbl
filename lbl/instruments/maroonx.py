@@ -450,6 +450,48 @@ class MaroonX(Instrument):
         _ = science_file, sci_image, sci_hdr, calib_directory, normalize
         raise self._not_implemented('load_blaze_from_science')
 
+    def write_pca2d_corrected(
+            self, science_file: str, outpath: str, factor: np.ndarray,
+            header_updates: Dict[str, Tuple[Any, str]],
+            history: Optional[List[str]] = None) -> None:
+        """
+        A copy of `science_file`'s HDFStore at `outpath`, its flux
+        multiplied by `factor`, order by order, every other field (the
+        wavelengths...) untouched: the same pattern as
+        `write_tellu_cleaned`, not FITS (overrides
+        Instrument.write_pca2d_corrected).
+
+        :param science_file: str, the file PCA2D is correcting
+        :param outpath: str, where to write the corrected copy
+        :param factor: np.ndarray, multiplies the flux, same shape
+        :param header_updates: dict, {key: (value, comment)}
+        :param history: list of str, appended as HISTORY-like entries
+                        (this format's header has no HISTORY keyword)
+
+        :return: None, writes outpath
+        """
+        sci_data, sci_hdr = self.load_science_file(science_file)
+        corrected = (np.asarray(sci_data, dtype=float)
+                    * np.asarray(factor, dtype=float))
+        header = io.copy_header(io.fits.Header(), sci_hdr.to_fits())
+        for key, (value, comment) in header_updates.items():
+            header[key] = (value, comment)
+        for index, line in enumerate(history or []):
+            header['PCA2HS{0:02d}'.format(index)] = (line, 'history')
+        header_dict = io.LBLHeader.from_fits(header)
+        wavemap = self.get_wave_solution(science_file)
+        wavelist, imagelist = [], []
+        for order_num in range(self.norders):
+            wavelist.append(wavemap[order_num])
+            imagelist.append(corrected[order_num])
+        columns = {self.wave_storekey: wavelist,
+                  self.sci_subkey: imagelist}
+        indices = {'Fiber': [self.sci_extension], 'Order': self.orders}
+        io.save_data_to_hdfstore(outpath, columns=columns, indices=indices,
+                                 image_storekey=self.sci_storekey,
+                                 header=header_dict,
+                                 header_storekey=self.header_storekey)
+
     def get_wave_solution(self, science_filename: Optional[str] = None,
                           data: Optional[np.ndarray] = None,
                           header: Optional[io.LBLHeader] = None

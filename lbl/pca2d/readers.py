@@ -875,18 +875,23 @@ SENTINELS = (-9999.0, -9999.9, -999.0, -1.0)
 def reads_natively(config: Dict) -> bool:
     """Should these spectra be read with tfits, or go through LBL?
 
-    An APERO t.fits is read by tfits (input.format 'tfits', from the
-    instrument's LBL class): it carries things LBL's class does not return
+    PCA2D is agnostic of the instrument: by default every spectrum is read
+    through the instrument's own LBL class (`read`, above), whatever
+    input.format says about its shape (tfits/s2d/e2ds are the same ORDER
+    shape to cube.py, nothing more). `input.format == 'tfits'` alone no
+    longer implies the raw APERO reader below: an instrument whose
+    PCA2D_INPUT_FORMAT is 'tfits' for its shape (one row per order) but
+    whose files are not genuine APERO t.fits (no FluxA/WaveA/BlazeA/Recon)
+    would otherwise be read wrong, silently.
+
+    An APERO t.fits, when there really is one, can still be read directly
+    (`tfits.read_tfits`): it carries things LBL's class does not return
     (the sky emission, the telluric transmission, the SNR per order in the
-    header) and that reader makes use of them. Everything else goes through
-    LBL. `input.reader` decides when one or the other is to be forced.
+    header) and that reader makes use of them. This is never the default;
+    it is only on when `input.reader` asks for it explicitly.
     """
     asked = str((config.get('input') or {}).get('reader') or 'auto').lower()
-    if asked in ('tfits', 'native'):
-        return True
-    if asked in ('lbl', 'bridge'):
-        return False
-    return str((config.get('input') or {}).get('format') or '') == 'tfits'
+    return asked in ('tfits', 'native')
 
 
 def star_frame(payload: Dict, config: Optional[Dict],

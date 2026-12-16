@@ -26,7 +26,7 @@ from astropy import constants
 from astropy.table import Table
 
 from lbl.core import provenance
-from lbl.core.base_classes import LblPCA2DException
+from lbl.core.base_classes import LblPCA2DException, LblPCA2DInsufficientRows
 
 from . import grids
 from . import io as spio
@@ -1335,12 +1335,12 @@ def _require_rows(config: Dict[str, Any], n_used: int, n_rows: int,
     if not own_fit:
         emsg = 'none of the {} exposures passed the quality cuts{}'
         eargs = [n_files, why]
-        raise LblPCA2DException(emsg.format(*eargs))
+        raise LblPCA2DInsufficientRows(emsg.format(*eargs))
     emsg = ('{} of the {} exposures passed the quality cuts{}. They make {}'
            ' row(s) for a fit of {} components, which needs at least {}:'
            ' nothing is fitted or corrected')
     eargs = [n_used, n_files, why, n_rows, n_components, n_components + 1]
-    raise LblPCA2DException(emsg.format(*eargs))
+    raise LblPCA2DInsufficientRows(emsg.format(*eargs))
 
 
 def _quality_reason(meta: Dict[str, Any], wave: np.ndarray,

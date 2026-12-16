@@ -1516,3 +1516,278 @@ planned. All work remains uncommitted (per the no-commit-without-
 asking rule) - consider asking Neil whether to commit the mechanical
 pass as a checkpoint before starting the structural phase, since it's
 now a clean, test-passing unit of work on its own.
+
+## test_wrap.py: crashes found and fixed, then PCA2D made agnostic (2026-12-16)
+
+Neil asked to run `lbl/doc/full_tests/test_wrap.py` across all 20
+instruments and fix obvious crashes. That turned up a first round of
+real bugs, then Neil's reaction to one class of them (PCA2D reading
+APERO's t.fits extensions directly instead of through the instrument's
+own LBL class) became its own, bigger architectural fix: PCA2D must
+never have instrument-specific reading/writing logic of its own.
+**Nothing has been committed.**
+
+### First-round bugs found by running every instrument
+
+- **`lbl/science/general.py`** (`get_systemic_vel_props`): crashed
+  (`curve_fit` on an all-NaN CCF) whenever a mask's lines don't overlap
+  the instrument's `CCF_CLEAN_BANDS` (CORALIE's test mask: 388-415 nm,
+  `CCF_CLEAN_BANDS=['r']`: 500-650 nm). Now falls back to the full
+  mask with a warning instead of dividing by zero.
+- **`lbl/pca2d/figures/bundle.py`** (`settings_block`): crashed
+  formatting a `None` setting value with `'{:<9}'`. Coerced to `str()`
+  first.
+- **`lbl/report/main.py`**: "Iterations to converge" crashed
+  formatting a float64 array's min/max with `'{:d}'`. Cast to `int()`.
+- **`lbl/core/math.py`** (`iuv_spline`): real bug, two of its three
+  code paths never sorted `x` before building the spline (only the
+  NaN-fill branch did; the no-NaN fast path and the final post-fill
+  return both used the original, unsorted `x`). Fixed both paths.
+  This is what crashed NEID/HARPS solar (ESSP) data with `ValueError:
+  x must be increasing`.
+- **`lbl/core/math.py` / `lbl/core/fastmath.py`** (`lowpassfilter`):
+  `width // 4 == 0` on a narrow echelle order caused a
+  `ZeroDivisionError` in both the Python and the numba path. Guarded
+  the step to be >= 1 in both.
+- **`lbl/instruments/essp.py`** (`load_blaze_from_science`): called
+  `get_hkey(None)` on every file when `KW_BLAZE_FILE` isn't set
+  (ESSP/solar classes have none), which logs a red error per file even
+  though the caller catches it (`LblException.__init__` logs
+  unconditionally). Now raises a plain `ValueError` instead, silently
+  caught as intended.
+- `pypdf==6.19.0` was pinned in `pyproject.toml` but missing from the
+  `lbl-env` conda environment, silently disabling the PDF "Preliminary"
+  stamp and report-page renaming. Installed it.
+
+After these: carmenes_vis, coralie, harps_orig, harps_eso,
+harpsn_orig, harpsn_eso, spirou_cadc, sophie, expres and harps_essp ran
+clean. espresso, nirps_ha/he_apero, nirps_ha/he_eso, spirou_apero and
+maroonx_b/r still failed; harpsn_essp and expres_essp just hit my own
+900s test cap (Neil is re-running those two himself without a cap).
+
+### The architectural fix: PCA2D must be instrument-agnostic
+
+Neil's instruction, verbatim: PCA2D should have no instrument-specific
+reading of its own; everything goes through the instrument's LBL class
+(it already has `load_science_file`/`get_wave_solution`/
+`load_blaze_from_science` for every instrument) - if one is missing,
+say so. Investigation:
+
+- `lbl/pca2d/readers.py` already has a fully agnostic reader
+  (`read()`, calling `inst.load_science_file`/`get_wave_solution`/
+  `load_blaze_from_science`, with graceful fallbacks for what an
+  instrument's class does not return: `recon` from LBL's own TAPAS
+  model, `sky` None, `snr` computed from the flux). Its own docstring
+  already states the design intent ("Reimplementing that reading here
+  would mean maintaining it twice and diverging, so PCA2D asks LBL's
+  class").
+- The bug: `reads_natively()` silently switched to a SEPARATE, raw
+  reader (`tfits.py`, reading named extensions FluxA/WaveA/BlazeA/
+  Recon/SKYCORR_SCI directly, bypassing the instrument class entirely)
+  whenever `input.format == 'tfits'` - and NIRPS(APERO)/SPIROU default
+  `PCA2D_INPUT_FORMAT` to `'tfits'` as a SHAPE label (one row per
+  order, like s2d/e2ds), not meaning "this is a genuine APERO t.fits
+  with those extensions". The test data's actual files
+  (`*_pp_e2dsff_tcorr_A.fits`) only have `TELLU_OBJ`/`TRANS_TABLE`/
+  `PARAM_TABLE` - not a real t.fits at all - so the native reader
+  failed ("no WaveA extension"). **Fix**: `reads_natively()` in
+  `lbl/pca2d/readers.py` no longer infers native reading from
+  `input.format` alone; it is only on when `input.reader` explicitly
+  asks for `'tfits'`/`'native'`. The native reader itself is kept
+  (real t.fits files exist and carry extra provenance - Recon, sky -
+  the class does not return), just opt-in now, never instrument-
+  triggered. Updated the stale "PCA2D reads the t.fits itself" comments
+  in `nirps.py`/`spirou.py`/`config.py` that caused the confusion.
+- A SECOND, separate FITS-specific assumption was in
+  `lbl/pca2d/wizard.py` (`probe_files`): it always opened the first
+  matching file as raw FITS (`robust_open`) before even checking
+  whether the instrument is read natively or through the bridge -
+  which crashes outright on a non-FITS instrument (MaroonX, `.hd5`).
+  Fixed to skip the raw FITS open entirely when bridged, and to get
+  `wave`/`object` from `readers.read_any()` instead.
+- A THIRD: `lbl/recipes/lbl_pca2d.py`'s `input_files()` defaulted an
+  unset pattern to `'*.fits'` - itself a hardcoded FITS assumption,
+  breaking MaroonX's `.hd5` files outright ("no spectra matched
+  \*.fits"). Changed the default to `'*'`, letting `files_pattern()`
+  derive the real ending from whatever is actually on disk. Same fix
+  in `wizard.py`'s `_files()`.
+- **Audited every instrument class** (`lbl.instruments.select.InstDict`)
+  for `load_science_file`/`get_wave_solution`/`load_blaze_from_science`:
+  all have them **except MaroonXRed/MaroonXBlue's
+  `load_blaze_from_science`**, which is a stub
+  (`raise self._not_implemented(...)`) - MaroonX's normal pipeline uses
+  a different method, `load_blaze`, taking an explicit filename rather
+  than inferring one from the science header. PCA2D's `_blaze()`
+  helper already tolerates this (catches the exception, falls back to
+  blaze=1 with a warning), so it is not fatal, just a gap **flagged
+  to Neil**, not fixed blindly.
+- After the above three fixes: nirps_ha_apero, nirps_he_apero and
+  spirou_apero now run clean end to end (confirmed by rerunning each
+  instrument through `test_wrap.py`).
+- **MaroonX (`.hd5`) still fails**, for a DIFFERENT and bigger reason:
+  `lbl/pca2d/reconstruct.py`'s `correct_file` (the step that writes
+  the corrected spectrum back to disk) unconditionally opens the
+  INPUT file as a raw FITS HDUList (`sptf.robust_open`), copies every
+  HDU, patches just the flux, and saves - "the corrected file has the
+  same format as the original" by design. For a genuinely non-FITS
+  instrument this cannot work as it stands: there is no FITS structure
+  to copy. Properly supporting MaroonX would need a parallel non-FITS
+  (HDF5) write-back path, mirroring `correct_file`'s patch-and-copy for
+  `.hd5`, which is a real feature, not a one-line fix - **flagged to
+  Neil, not attempted**.
+- Two tests encoded the OLD default (native reading triggered by
+  `format=='tfits'` alone) and needed updating, not reverting:
+  `test_pca2d_messages.py::test_a_missing_wavelength_extension_is_named`
+  now explicitly sets `input.reader = 'native'` to exercise that path.
+  `reconstruct.TFITS_CONFIG` (the fallback used when
+  `reconstruct.rows_by_night`/`reconstruct()` are called with no
+  config at all - no instrument to bridge through, by construction)
+  now explicitly sets `'reader': 'native'`, since that IS the "no
+  instrument, read it as a plain t.fits" case the two
+  `test_pca2d_bundles.py` tests exercise.
+
+### Graceful fallback for too little data (Neil's third ask)
+
+Previously, a fit with fewer rows than configured `n_star + n_earth`
+components stopped the whole wrap (`cube.py`'s `_require_rows`,
+`LblPCA2DException`, "nothing is fitted or corrected" -
+nirps_ha/he_eso's test data: 7 rows for 7 components, needs >= 8).
+Neil: warn loudly and proceed WITHOUT PCA2D, on the delivered spectra,
+rather than stopping the run.
+
+- Added `LblPCA2DInsufficientRows(LblPCA2DException)` in
+  `lbl/core/base_classes.py`, a specific subtype so this one failure
+  mode can be caught without string-matching the message. `cube.py`'s
+  `_require_rows` now raises it (both branches: `own_fit` and a joint
+  fit's member).
+- `lbl/pca2d/passes.py`'s `run()` (the single place both the
+  single-object and the joint-fit paths funnel through, via
+  `correct()`/`joint_fit()`) now catches it around the per-pass
+  `correct(...)` call, logs one clear warning naming the objects and
+  why, and returns `{name: (name, comparisons[name]) for name in
+  objects}` - i.e. the DELIVERED, uncorrected names, unchanged. The
+  rest of the wrap (template, mask, compute, compile, report) then
+  runs on the delivered spectra exactly as if PCA2D had not been
+  asked for, for this run. Confirmed on nirps_ha_eso and
+  nirps_he_eso: both now exit 0, with `PCA2D: PROXIMA NOT corrected
+  (...); proceeding WITHOUT PCA2D on the delivered spectra` instead
+  of crashing.
+- Any OTHER `LblPCA2DException` (not this subtype - a bad
+  configuration, a reading error, an unusable file) still propagates
+  and stops the run, as before: this fallback is deliberately narrow.
+
+### Provenance headers on a corrected spectrum (Neil's third ask, continued)
+
+Most of what Neil asked for already existed in
+`reconstruct.py::correct_file`'s header block (`PCA2REF` the
+correction-applied flag, `PCASTR01..NN`/`PCAOBS01..NN` each
+component's own amplitude, `PCA2BERV`, `PCA2GIT` the commit). Two
+pieces were missing:
+
+- **The frozen/forced observer basis.** `twoframe.py`'s
+  `write_components_fits` (the model file `correct_file` reads back as
+  `model`) did not carry `earth_basis`/`earth_basis_id` at all, even
+  though the `.npz` replot file beside it already does (a frozen basis
+  from `--earth-basis` was recorded there, not in the FITS model
+  `correct_file` actually uses). Added `earth_basis`/`earth_basis_id`
+  parameters to `write_components_fits`, writing `EARTHBAS`/`EARTHBID`
+  header cards (mirroring the existing pattern in `basis.py`'s star
+  archive writer); threaded `frozen.name`/`frozen.ident` into the one
+  caller. `reconstruct.load_model()` now reads them into
+  `model['earth_basis']`/`model['earth_basis_id']`.
+- **The component counts and input filename, on EVERY corrected
+  file.** `correct_file` now writes `PCA2SRC` (the input file's name,
+  no path, truncated to 60 chars), `PCA2NSTR`/`PCA2NOBS` (the fit's
+  star/observer component counts), and `PCA2FRZ`/`PCA2FID` (whether
+  the observer basis was frozen rather than fitted on this cube, and
+  which one).
+- Documented all of these in `lbl/doc/PCA2D.md`, in a new table right
+  after the one listing `science/<object>_pca2d/` in "What it does to
+  the tree" (per CLAUDE.md: docs updated in the same commit as the
+  behaviour).
+
+### MaroonX's write-back, made format-agnostic too (2026-12-16, continued)
+
+Neil's follow-up: PCA2D's job is to correct the files, then store them back
+in the NATIVE file type, same as the originals, just new names plus new
+header/metadata keys - not convert everything to one common format (wasted
+work when PCA2D is not used) and not leave later steps (lbl_compute,
+lbl_compile...) needing to expect more than one file type.
+
+This is exactly the fix the write-back side needed, mirroring what
+`write_tellu_cleaned` already does for the (pre-existing) telluric-cleaning
+step: a per-instrument method that writes a corrected copy in this
+instrument's own format, called by the generic step rather than the step
+opening a file of its own accord.
+
+- Added `Instrument.write_pca2d_corrected(science_file, outpath, factor,
+  header_updates, history)` to `lbl/instruments/default.py`: the FITS
+  default (every instrument except MaroonX), doing exactly what
+  `correct_file` used to do inline (open a copy, multiply the flux by
+  `factor` wherever `lbl.pca2d.readers.flux_place` says it is - generic,
+  not instrument-specific: it just asks the instrument's own
+  `science_flux_column()` - add the header keys, write). `factor`
+  multiplies, rather than a final flux value, because what a file holds is
+  not always the flux LBL reads but is always proportional to it
+  (EXPRES's blaze-multiplied table column, the existing contract of
+  `_readers.scale_flux`).
+- Overrode it in `lbl/instruments/maroonx.py` (the shared `MaroonX` base
+  class, not duplicated per Blue/Red): reads the file via its own
+  `load_science_file`, multiplies by `factor`, writes a new `.hd5` via
+  `io.save_data_to_hdfstore`, the header keys folded into the HDF5 header
+  series the same way `write_tellu_cleaned` already does.
+- `reconstruct.py::correct_file` no longer opens any file as FITS for a
+  bridged (agnostic) instrument at all: it computes `factor` and a plain
+  `{key: (value, comment)}` header_updates dict (same dict either way),
+  and calls `inst.write_pca2d_corrected(...)` once, whatever the
+  instrument's format turns out to be. The output filename now keeps the
+  ORIGINAL file's extension (`os.path.splitext`) instead of hardcoding
+  `.fits`, which was itself silently wrong for MaroonX before this.
+- Two more hardcoded `'*.fits'` globs in `lbl_pca2d.py` (the "did PCA2D
+  actually write something" check after a correction, and the "is a
+  correction already on disk" cache check) became `'*'`, the same fix as
+  the reading side's `input_files()`/`wizard._files()` earlier in this
+  window: a bridged, non-FITS instrument's corrected spectra were being
+  looked for by the wrong extension even after they were written
+  correctly.
+- Confirmed: `maroonx_b` and `maroonx_r` now run PCA2D correction,
+  lbl_compute, lbl_compile and the report end to end (`test_wrap.py`,
+  exit 0 both), the corrected `.hd5` carrying every `PCA2*`/`PCASTR*`/
+  `PCAOBS*` key exactly as a FITS corrected file would (checked by
+  reading one back with `io.LBLHeader.from_store`). CORALIE and
+  nirps_ha_apero re-run after this change too, to make sure the FITS
+  default path (now going through the new method rather than inline
+  code) still matches - unchanged, exit 0 both.
+- `lbl/doc/PCA2D.md`: added a paragraph above the header-keys table
+  stating the format is kept native and naming
+  `Instrument.write_pca2d_corrected` as the mechanism.
+
+**Still not attempted** (same residual-writing limitation as before,
+narrower in scope): `save_residuals`'s output (`science/<object>_residuals/`,
+`reconstruct.residual_file`) still opens the source as FITS directly and
+was not touched this round - it is an optional, debug-oriented feature
+(not every LBL step depends on it existing), but it has the exact same
+fix available (`write_pca2d_corrected`, passing the residual as a
+replacement rather than a factor) if Neil wants it agnostic too.
+
+### Verification
+
+`ast.parse` clean on every touched file. Full suite:
+**793 passed, 1 skipped (environmental, unrelated), 1 pre-existing
+failure** (`test_simbad_mirror.py`, `pyvo` missing) - unchanged
+baseline, confirmed repeatedly through this window's changes, including
+after the write-back refactor.
+Two tests updated (not reverted) to reflect that native/raw reading
+is now opt-in rather than automatic
+(`test_pca2d_messages.py`, `test_pca2d_bundles.py` via
+`TFITS_CONFIG`). Every instrument re-run end to end through
+`test_wrap.py` after each fix, not just unit-tested.
+
+**Still open, flagged to Neil, not attempted**:
+`save_residuals`'s FITS-only write-back (above); MaroonX's missing
+`load_blaze_from_science` (currently tolerated by a fallback, not fixed);
+espresso's PCA2D_INPUT_PATTERN mismatch with its DACE-named test data (not
+touched - unclear whether real ESPRESSO data also needs the ESO
+convention, so I did not narrow/guess at it). harpsn_essp/expres_essp were
+only ever a timeout in my own test harness, not a code issue - Neil is
+re-running those without a cap.

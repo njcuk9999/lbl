@@ -345,6 +345,11 @@ class ESSP(Instrument):
         if self.params['BLAZE_CORRECTED']:
             # blaze corrected
             return np.ones_like(sci_image), True
+        # the class names no blaze file: there is nothing in the header to
+        #   read it from (get_hkey(None) would only log a red error per
+        #   file, caught by the caller anyway)
+        if self.params['KW_BLAZE_FILE'] is None:
+            raise ValueError('KW_BLAZE_FILE is not set for this instrument')
         # get blaze file from science header
         blaze_file = sci_hdr.get_hkey(self.params['KW_BLAZE_FILE'])
         # construct absolute path: the blaze the header names, else the

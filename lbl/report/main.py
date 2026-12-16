@@ -362,8 +362,8 @@ def make_report(data_dir: str, rdb_file: str, title: str,
             iterations = iterations[np.isfinite(iterations)]
             rows.append(('Iterations to converge',
                          'median {0:g} ({1:d} to {2:d})'.format(
-                             np.median(iterations), np.min(iterations),
-                             np.max(iterations)), ''))
+                             np.median(iterations), int(np.min(iterations)),
+                             int(np.max(iterations))), ''))
         rows.append(('Template frame',
                      ('BERV + Keplerian, {0:d} orbit(s) of {1}'.format(
                          len(planets['orbits']), planets['star']))

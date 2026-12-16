@@ -100,14 +100,25 @@ DEFAULTS = {
         # bit, and left out of the cache key, since it says nothing about
         # what the cube holds
         'workers': 4,
-        # How the spectra are read, from the instrument's LBL class
-        # (PCA2D_INPUT_FORMAT): 'tfits' = APERO order-by-order spectra, read
-        # by tfits.py with the extensions below; 's2d' or 'e2ds' = order by
-        # order through the LBL class (readers.py); 's1d' = the resampled
-        # s1d_v products
+        # The SHAPE of the spectra (PCA2D_INPUT_FORMAT), not how they are
+        # read: 'tfits', 's2d' and 'e2ds' are all order-by-order (one row
+        # per order; cube._build_tfits); 's1d' is already stitched onto one
+        # grid (cube._build_s1d). Every shape is read through the
+        # instrument's LBL class (readers.read: load_science_file,
+        # get_wave_solution, load_blaze_from_science), whatever instrument
+        # or pipeline it is: PCA2D knows nothing instrument-specific. The
+        # only exception is 'reader' below
         'format': 'tfits',
+        # Force the reader: 'native' or 'tfits' reads a real APERO t.fits
+        # directly (tfits.py, with the extensions below), to recover the
+        # sky and telluric transmission it carries that the LBL class does
+        # not return; 'lbl' or 'bridge' forces the class; 'auto' (default)
+        # never reads natively on its own, only on an explicit ask, since a
+        # file that merely has PCA2D_INPUT_FORMAT 'tfits' (its shape) is not
+        # necessarily a real APERO t.fits (its extensions)
+        'reader': 'auto',
         # the t.fits extensions (PCA2D_TFITS_EXTENSIONS): flux, wave, blaze,
-        # recon and sky
+        # recon and sky; only used when input.reader reads natively
         'extensions': None,
         # the header keywords read into the metadata when PCA2D reads the
         # files itself, {name: [keyword, ...]} (the KW_* of the LBL class,

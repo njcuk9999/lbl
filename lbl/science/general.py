@@ -683,6 +683,14 @@ def get_systemic_vel_props(inst: InstrumentsType, template_file: str,
 
         # apply mask to keep
         keep[good] = True
+    # if the CCF_CLEAN_BANDS do not overlap any line of this mask (e.g. a
+    #   mask covering a narrower wavelength range than usual), fall back to
+    #   the full mask rather than feeding an empty table to the CCF below
+    if not np.any(keep):
+        wmsg = 'No mask lines in CCF_CLEAN_BANDS {0}, using full mask'
+        wargs = [list(ccf_regions.keys())]
+        log.warning(wmsg.format(*wargs))
+        keep = mask_table['w_mask'] > 0
     # mask the mask table
     mask_table = mask_table[keep]
     # ---------------------------------------------------------------------

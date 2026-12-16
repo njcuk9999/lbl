@@ -241,7 +241,7 @@ def settings_block(config: Dict[str, Any]) -> str:
         if isinstance(value, (list, tuple)):
             value = ', '.join(str(item) for item in value)
         said.append('  {:<{w}}  {:<9}   {}'.format(
-            path, value, what, w=key_width))
+            path, str(value), what, w=key_width))
     block = ('\n\nEVERY SETTING THE WINDOW CAN SET, AND WHAT THIS RUN USED\n'
              + '\n'.join(said))
 

@@ -29,6 +29,7 @@ from lbl.science import wrap_steps
 # Define variables
 # =============================================================================
 LblException = base_classes.LblException
+LblPCA2DInsufficientRows = base_classes.LblPCA2DInsufficientRows
 log = io.log
 #: PCA2D's passes have settled when this share of an object's spectra
 #:   changed, from one pass to the next, by less than PASS_NSIG times their
@@ -220,8 +221,18 @@ def run(runparams: Dict[str, Any], data_dir: str, pca2d_args: Dict[str, Any],
                  'follows LBL\'s velocities of pass {0}\'s corrected '
                  'spectra'.format(npass - 1)]
         log.info(msg.format(*margs))
-        names = correct(velocities_from, first=first,
-                        discard_previous=npass > 1)
+        try:
+            names = correct(velocities_from, first=first,
+                            discard_previous=npass > 1)
+        except LblPCA2DInsufficientRows as exc:
+            # too little data for the configured n_star/n_earth: not a
+            #   configuration or reading error, so the wrap proceeds with
+            #   the delivered, uncorrected spectra rather than stopping
+            wmsg = ('PCA2D: {0} NOT corrected ({1}); proceeding WITHOUT'
+                   ' PCA2D on the delivered spectra')
+            wargs = [', '.join(objects), exc]
+            log.warning(wmsg.format(*wargs))
+            return {name: (name, comparisons[name]) for name in objects}
         if first is None:
             # the request of the first pass, which the next ones belong to
             first = first_stamp(names)

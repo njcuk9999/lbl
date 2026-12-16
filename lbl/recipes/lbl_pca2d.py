@@ -355,12 +355,18 @@ def star_template(data_dir: str, name: str, comparison: str,
 
 
 def input_files(science_dir: str, pattern: str) -> list:
-    """The object's spectra, as LBL would glob them."""
-    return sorted(glob.glob(os.path.join(science_dir, pattern or '*.fits')))
+    """The object's spectra, as LBL would glob them.
+
+    No assumption of a file extension: an instrument is not always FITS
+    (MaroonX is .hd5), so a pattern that says nothing (None, '*fits') falls
+    back to every file in the folder, not to '*.fits'. files_pattern below
+    then derives the real ending from whatever is actually there.
+    """
+    return sorted(glob.glob(os.path.join(science_dir, pattern or '*')))
 
 
-#: an INPUT_FILE that says nothing of the files: PCA2D would then take the
-#:   instrument's pattern (PCA2D_INPUT_PATTERN of its LBL class)
+#: an INPUT_FILE that says nothing of the files: PCA2D would then guess the
+#:   pattern from the files themselves (files_pattern)
 GENERIC_INPUT = (None, '', '*', '*.fits')
 
 
@@ -960,7 +966,7 @@ def correct(instrument, data_dir, objects, comparisons, data_source, pca2d,
         with open(state_file, encoding='utf-8') as handle:
             state = json.load(handle)
     present = {name: glob.glob(os.path.join(science_root, names[name][0],
-                                            '*.fits')) for name in objects}
+                                            '*')) for name in objects}
     # a correction that finished: its done.json counts its files, and they
     #   are all there (one that was interrupted has no done.json)
     on_disk = (all(present.values())
@@ -1095,7 +1101,7 @@ def correct(instrument, data_dir, objects, comparisons, data_source, pca2d,
     finally:
         sys.argv = saved
     written = {name: sorted(glob.glob(os.path.join(science_root,
-                                                   names[name][0], '*.fits')))
+                                                   names[name][0], '*')))
                for name in objects}
     empty = [names[obj_name][0] for obj_name in objects
              if not written[obj_name]]

@@ -646,7 +646,10 @@ def iuv_spline(x: np.ndarray, y: np.ndarray, **kwargs
     #   spline would not be used)
     y_finite = np.isfinite(y)
     if y_finite.all():
-        return IUVSpline(x[valid], y[valid], **kwargs)
+        x_valid, y_valid = x[valid], y[valid]
+        # ensure x is strictly increasing (required by spline)
+        order = np.argsort(x_valid)
+        return IUVSpline(x_valid[order], y_valid[order], **kwargs)
     # restrict to valid data only
     x_valid, y_valid = x[valid], y[valid]
     # ensure x is strictly increasing (required by spline)
@@ -663,8 +666,11 @@ def iuv_spline(x: np.ndarray, y: np.ndarray, **kwargs
         y_filled = y
     # final spline (with clean x, filled y)
     valid2 = np.isfinite(x) & np.isfinite(y_filled)
+    x2, y2 = x[valid2], y_filled[valid2]
+    # ensure x is strictly increasing (required by spline)
+    order2 = np.argsort(x2)
     # return spline
-    return IUVSpline(x[valid2], y_filled[valid2], **kwargs)
+    return IUVSpline(x2[order2], y2[order2], **kwargs)
 
 
 def iuv_spline_eval(x: np.ndarray, y: np.ndarray, xnew: np.ndarray,
@@ -757,7 +763,8 @@ def lowpassfilter(input_vect: np.ndarray, width: int = 101,
     xmed = []
     ymed = []
     # loop through the lenght of the input vector
-    for it in np.arange(-width // 2, len(input_vect) + width // 2, width // 4):
+    step = max(width // 4, 1)
+    for it in np.arange(-width // 2, len(input_vect) + width // 2, step):
         # if we are at the start or end of vector, we go 'off the edge' and
         # define a box that goes beyond it. It will lead to an effectively
         # smaller 'width' value, but will provide a consistent result at edges.

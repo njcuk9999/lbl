@@ -57,6 +57,9 @@ def test_a_missing_wavelength_extension_is_named(tmp_path):
     cfg = _config()
     cfg["input"]["directory"] = str(tmp_path)
     cfg["input"]["object"] = "STAR"
+    # the diagnostic below is the native (t.fits) reader's: reading natively
+    #   is opt-in (pca2d is otherwise agnostic, through the LBL class)
+    cfg["input"]["reader"] = "native"
     info = wizard.probe_files(cfg)
     assert info["no_wave"] == cfg["input"]["extensions"]["wave"]
 

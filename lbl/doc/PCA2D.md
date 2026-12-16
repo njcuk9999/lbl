@@ -139,6 +139,30 @@ With `RUN_LBL_TELLUCLEAN` the precleaning runs after the telluric cleaning,
 on `<object>_tc`, and writes `<object>_tc_pca2d`: this is the path for the
 optical spectrographs.
 
+**The corrected file is written in the instrument's own native format**,
+whatever that is (FITS, or MaroonX's HDF5), with only its flux changed and a
+few new header/metadata keys added, never converted to a common format: a
+later step (lbl_compute, lbl_compile...) reads it exactly as it reads the
+original, through the instrument's own `load_science_file`, with no notion
+anywhere that a correction happened. PCA2D itself never opens a file this
+way directly; it asks the instrument's class to
+(`Instrument.write_pca2d_corrected`, FITS by default, overridden by an
+instrument whose files are not FITS).
+
+A corrected file in `science/<object>_pca2d/` says so in its own primary
+header (or, for a non-FITS instrument, the equivalent metadata its format
+uses), so a listing of that folder is not the only record of what ran:
+
+| key | what |
+|---|---|
+| `PCA2REF` | `T`: a two-frame PCA correction was applied |
+| `PCA2SRC` | the input file this correction came from (name only, no path) |
+| `PCA2NSTR`, `PCA2NOBS` | star-frame and observer-frame components the fit had |
+| `PCA2FRZ` | `T` when the observer basis was frozen from an earlier fit (`--earth-basis`) rather than fitted on this cube; `F` otherwise |
+| `PCA2FID` | the frozen observer basis, when `PCA2FRZ` is `T` |
+| `PCASTR01..NN`, `PCAOBS01..NN` | each component's own amplitude for this exposure |
+| `PCA2GIT` | the pca2d commit that wrote the file |
+
 ## The dict
 
 | key | default | |

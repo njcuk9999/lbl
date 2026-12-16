@@ -72,8 +72,10 @@ from .progress import bar as _bar
 RAMP_ZERO = _bcd.DEFAULT_RAMP_ZERO
 
 
-#: how to read a file when no configuration is given: an APERO t.fits
-TFITS_CONFIG = {'input': {'format': 'tfits'}}
+#: how to read a file when no configuration is given, and so no instrument
+#: to bridge through: a plain APERO t.fits, read natively (its own
+#: FluxA/WaveA/BlazeA/Recon extensions), not agnostically
+TFITS_CONFIG = {'input': {'format': 'tfits', 'reader': 'native'}}
 
 
 def parse_args(
@@ -372,6 +374,11 @@ def load_model(path: str) -> Dict[str, Any]:
             # the fit's MAD cut, in sigma (0: none), for what is said of the
             #   exposures it rejected
             'max_mad': float(head.get('MAXMAD', 0.0) or 0.0),
+            # the observer basis, when it was frozen from an earlier fit
+            #   (--earth-basis) rather than fitted on this cube: carried into
+            #   every corrected spectrum's own header (PCA2FRZ, correct_file)
+            'earth_basis': str(head.get('EARTHBAS', '') or ''),
+            'earth_basis_id': str(head.get('EARTHBID', '') or ''),
         }
         names = [col for col in basis.columns.names
                  if col.startswith('mean_')]
@@ -1081,20 +1088,30 @@ def correct_file(
     correction, star_removed, earth_removed = correction_on_grid(
         model, row, n_star, n_earth, halfwidth)
 
-    with sptf.robust_open(path) as hdulist:
-        out = fits.HDUList([hdu_it.copy() for hdu_it in hdulist])
     # THE CORRECTED FILE HAS THE SAME FORMAT AS THE ORIGINAL. It is a copy
     # whose flux is replaced, and nothing else: a t.fits stays a t.fits, a
-    # pipeline's 2D product stays that product, readable by whatever read
-    # the first one. What remains is knowing WHERE the flux is, and the
-    # extension's name changes from one instrument and pipeline to the
-    # next. The extension table knows only APERO's products, so for the
-    # instruments read by the bridge it is the bridge that answers, and the
-    # grid comes from LBL's class rather than from an extension whose name
-    # does not exist here. A flux held in a table column (EXPRES) is
-    # written back into that column, the rest of the table untouched
-    # (_readers.flux_place, _readers.scale_flux).
-    flux, wave, bridged, place = flux_and_wave(path, config, out)
+    # pipeline's 2D product stays that product, an HDF5 stays an HDF5,
+    # every one of them readable by whatever reads the original, with no
+    # later LBL step (lbl_compute, lbl_compile...) needing to know a
+    # correction was ever applied. For an instrument pca2d does not read
+    # itself (bridged), that copy is made by the instrument's own class
+    # (Instrument.write_pca2d_corrected), never by pca2d opening a FITS
+    # file of its own accord: only a file read NATIVELY (input.reader
+    # explicitly 'tfits'/'native') is opened here, by its known
+    # extensions. A FITS opened only for the native path, or not opened
+    # at all here for the bridged one.
+    bridged = config is not None and not _readers.reads_natively(config)
+    inst = _readers.profile_of(config) if bridged else None
+    out = None
+    if bridged:
+        payload = _readers.read_any(path, config)
+        flux = np.atleast_2d(np.asarray(payload['flux'], dtype=np.float64))
+        wave = np.atleast_2d(np.asarray(payload['wave'], dtype=np.float64))
+        place = None
+    else:
+        with sptf.robust_open(path) as hdulist:
+            out = fits.HDUList([hdu_it.copy() for hdu_it in hdulist])
+        flux, wave, _, place = flux_and_wave(path, config, out)
     e_flux = None if bridged else place
     n_orders = flux.shape[0]
     touched = 0
@@ -1156,96 +1173,135 @@ def correct_file(
                 flux[drown] = np.nan
                 masked = int(drown.sum())
 
-    if bridged:
-        _readers.scale_flux(out, place, factor)
-    else:
+    if not bridged:
         out[e_flux].data = flux
-    head = out[0].header
+
+    # EVERY PCA2xxx KEY GOES INTO A PLAIN {key: (value, comment)} DICT, not
+    #   a fits.Header directly: a bridged, non-FITS instrument's own
+    #   write_pca2d_corrected reads the same dict (it builds its own native
+    #   header/metadata from it), so this provenance is identical whatever
+    #   the file turns out to be.
+    header_updates: Dict[str, Tuple[Any, str]] = {}
+    history: List[str] = []
     if max_sky:
-        head['PCA2SKYR'] = (float(max_sky),
-                            'sky lines/flux above this were set to NaN')
-        head['PCA2SKYN'] = (masked, 'samples removed as sky-dominated')
-    head['PCA2REF'] = (True, 'two-frame PCA correction applied')
-    head['PCA2BERV'] = (float(row['berv']),
-                        'km/s used to carry the star basis')
+        header_updates['PCA2SKYR'] = (
+            float(max_sky), 'sky lines/flux above this were set to NaN')
+        header_updates['PCA2SKYN'] = (masked,
+                                      'samples removed as sky-dominated')
+    header_updates['PCA2REF'] = (True, 'two-frame PCA correction applied')
+    header_updates['PCA2SRC'] = (
+        os.path.basename(path)[:60],
+        'input file this correction was applied to')
+    header_updates['PCA2NSTR'] = (int(model['n_star']),
+                                  'star-frame components (fit)')
+    header_updates['PCA2NOBS'] = (int(model['n_earth']),
+                                  'observer-frame comps (fit)')
+    if model.get('earth_basis'):
+        # the observer basis was frozen from an earlier fit, not fitted on
+        #   this cube (twoframe.write_components_fits, --earth-basis)
+        header_updates['PCA2FRZ'] = (
+            True, 'observer basis frozen, not fitted here')
+        header_updates['PCA2FID'] = (str(model['earth_basis'])[:60],
+                                     'the frozen observer basis')
+    else:
+        header_updates['PCA2FRZ'] = (
+            False, 'observer basis frozen, not fitted here')
+    header_updates['PCA2BERV'] = (float(row['berv']),
+                                  'km/s used to carry the star basis')
     if 'vstar' in getattr(row, 'colnames', row):
         # the companions' part of it (registration.orbits); row is a Table
         #   Row or, after a refit, a plain dict
-        head['PCA2VKEP'] = (float(row['vstar']), 'km/s, Keplerian of the'
-                            ' star')
-    head['PCA2NPIX'] = (touched, 'samples corrected')
-    head['PCA2MEAN'] = (mean_divided(model, earth_removed),
-                        'observer-frame parity mean divided out')
+        header_updates['PCA2VKEP'] = (float(row['vstar']),
+                                      'km/s, Keplerian of the star')
+    header_updates['PCA2NPIX'] = (touched, 'samples corrected')
+    header_updates['PCA2MEAN'] = (mean_divided(model, earth_removed),
+                                  'observer-frame parity mean divided out')
     if alive is not None:
-        head['PCA2WNAN'] = (blanked,
-                            'samples the fit gave no weight, set to NaN')
+        header_updates['PCA2WNAN'] = (
+            blanked, 'samples the fit gave no weight, set to NaN')
     if clipped is not None and clip_columns and clip_columns.get('excess'):
-        head['PCA2ESIG'] = (float(clip_columns['excess']),
-                            'observer column dropped above this excess'
-                            ' sigma')
-        head['PCA2ECHI'] = (float(clip_columns.get('excess_chi2') or 0),
-                            'and above this windowed chi2 of the column')
-        head['PCA2EWID'] = (int(clip_columns.get('excess_samples') or 0),
-                            'that chi2 averaged over this many samples')
-        head['PCA2ECOL'] = (int(clip_columns.get('excess_columns') or 0),
-                            'columns standing still in the observer frame')
+        header_updates['PCA2ESIG'] = (
+            float(clip_columns['excess']),
+            'observer column dropped above this excess sigma')
+        header_updates['PCA2ECHI'] = (
+            float(clip_columns.get('excess_chi2') or 0),
+            'and above this windowed chi2 of the column')
+        header_updates['PCA2EWID'] = (
+            int(clip_columns.get('excess_samples') or 0),
+            'that chi2 averaged over this many samples')
+        header_updates['PCA2ECOL'] = (
+            int(clip_columns.get('excess_columns') or 0),
+            'columns standing still in the observer frame')
     if (clipped is not None and clip_columns
             and clip_columns.get('excursion')):
-        head['PCA2XSIG'] = (float(clip_columns['excursion']),
-                            'excursion flagged beyond this aggregate sigma')
-        head['PCA2XWID'] = (int(clip_columns.get('samples') or 0),
-                            'widest excursion window, in grid samples')
-        head['PCA2XRHO'] = (float(clip_columns.get('rho1') or 0),
-                            "the residual's autocorrelation at lag 1")
+        header_updates['PCA2XSIG'] = (
+            float(clip_columns['excursion']),
+            'excursion flagged beyond this aggregate sigma')
+        header_updates['PCA2XWID'] = (
+            int(clip_columns.get('samples') or 0),
+            'widest excursion window, in grid samples')
+        header_updates['PCA2XRHO'] = (
+            float(clip_columns.get('rho1') or 0),
+            "the residual's autocorrelation at lag 1")
     if clip_columns and clip_columns.get('floor'):
-        head['PCA2WFLR'] = (float(clip_columns['floor']),
-                            "NaN below this fraction of the fit's own"
-                            ' weight')
+        header_updates['PCA2WFLR'] = (
+            float(clip_columns['floor']),
+            "NaN below this fraction of the fit's own weight")
     if clipped is not None:
-        head['PCA2RSIG'] = (float(clip_nsig or 0),
-                            'residual clip, in running robust sigma')
-        head['PCA2RNAN'] = (n_clipped,
-                            'samples beyond it in panel 5, set to NaN')
+        header_updates['PCA2RSIG'] = (
+            float(clip_nsig or 0), 'residual clip, in running robust sigma')
+        header_updates['PCA2RNAN'] = (
+            n_clipped, 'samples beyond it in panel 5, set to NaN')
     # the columns every exposure lost together, and the two thresholds that
     # sent them: a file says by itself whether it was cleaned this way
     if clip_columns and clip_columns.get('frac'):
-        head['PCA2CFRC'] = (float(clip_columns.get('frac') or 0),
-                            'column goes above this clipped fraction')
-        head['PCA2CCHI'] = (float(clip_columns.get('chi2') or 0),
-                            'and above this reduced chi2 of the survivors')
-        head['PCA2CCOL'] = (int(clip_columns.get('columns') or 0),
-                            'observer columns dropped from every exposure')
-    head['PCA2REJ'] = (bool(row['rejected']), 'exposure was MAD-rejected')
-    head['PCA2RFIT'] = (bool(refit),
-                        'coefficients solved for this file, basis fixed')
-    head['PCA2WGHT'] = (str(weight), 'metric the amplitudes were measured'
-                        ' in')
-    head['PCA2SHRK'] = (model.get('shrink') is not None,
-                        'observer comps kept only where significant')
-    head['PCA2SSIG'] = (bool(model.get('shrink_smooth')),
-                        'significance averaged over a resolution element')
+        header_updates['PCA2CFRC'] = (
+            float(clip_columns.get('frac') or 0),
+            'column goes above this clipped fraction')
+        header_updates['PCA2CCHI'] = (
+            float(clip_columns.get('chi2') or 0),
+            'and above this reduced chi2 of the survivors')
+        header_updates['PCA2CCOL'] = (
+            int(clip_columns.get('columns') or 0),
+            'observer columns dropped from every exposure')
+    header_updates['PCA2REJ'] = (bool(row['rejected']),
+                                 'exposure was MAD-rejected')
+    header_updates['PCA2RFIT'] = (
+        bool(refit), 'coefficients solved for this file, basis fixed')
+    header_updates['PCA2WGHT'] = (
+        str(weight), 'metric the amplitudes were measured in')
+    header_updates['PCA2SHRK'] = (
+        model.get('shrink') is not None,
+        'observer comps kept only where significant')
+    header_updates['PCA2SSIG'] = (
+        bool(model.get('shrink_smooth')),
+        'significance averaged over a resolution element')
     smoothed = model.get('smoothed_components') or []
-    head['PCA2SMTH'] = (','.join(str(comp_it) for comp_it in smoothed),
-                        'observer comps smoothed before division')
+    header_updates['PCA2SMTH'] = (
+        ','.join(str(comp_it) for comp_it in smoothed),
+        'observer comps smoothed before division')
     from .provenance import stamp as code_stamp
-    head['PCA2GIT'] = (code_stamp(),
-                       'pca2d commit that wrote it, + if modified')
+    header_updates['PCA2GIT'] = (
+        code_stamp(), 'pca2d commit that wrote it, + if modified')
     for key, value, comment in coefficient_cards(model, row, star_removed,
                                                  earth_removed):
-        head[key] = (value, comment)
-    head.add_history(
+        header_updates[key] = (value, comment)
+    history.append(
         'two-frame PCA: {} star-frame + {} observer-frame'
         ' components{} divided out'.format(
             star_removed, earth_removed,
             ' and the parity mean' if earth_removed else ''))
-    head.add_history(
+    history.append(
         'f_corrected = f * exp(-model), model in ln f - savgol(ln f)')
 
+    # THE NEW NAME KEEPS THE ORIGINAL'S EXTENSION, whatever it is: a t.fits
+    #   stays .fits, MaroonX's .hd5 stays .hd5
+    ext = os.path.splitext(path)[1]
     stem = os.path.basename(path)
     stem = (stem[:-len('t.fits')] if stem.endswith('t.fits')
             else stem.rsplit('.', 1)[0])
-    new = os.path.join(outdir, '{}t_{}-{}.fits'.format(
-        stem, star_removed, earth_removed))
+    new = os.path.join(outdir, '{}t_{}-{}{}'.format(
+        stem, star_removed, earth_removed, ext))
     if bridged:
         # LBL finds its files by their name: an instrument class may look
         # for a fixed suffix such as *_S2D_A.fits, and a file called
@@ -1254,8 +1310,8 @@ def correct_file(
         # before it.
         base, _, tail = stem.rpartition('_')
         if base and tail:
-            new = os.path.join(outdir, '{}_{}-{}_{}.fits'.format(
-                base, star_removed, earth_removed, tail))
+            new = os.path.join(outdir, '{}_{}-{}_{}{}'.format(
+                base, star_removed, earth_removed, tail, ext))
     if keep_name:
         # THE SOURCE'S NAME, AS IS: the folder science/<object>_pca2d already
         # says what these files are, and LBL finds them with the
@@ -1264,8 +1320,17 @@ def correct_file(
     os.makedirs(outdir, exist_ok=True)
     if os.path.exists(new) and not overwrite:
         raise SystemExit('{} exists; pass --overwrite'.format(new))
-    out.writeto(new, overwrite=True)
-    out.close()
+    if bridged:
+        inst.write_pca2d_corrected(path, new, factor, header_updates,
+                                   history)
+    else:
+        head = out[0].header
+        for key, (value, comment) in header_updates.items():
+            head[key] = (value, comment)
+        for line in history:
+            head.add_history(line)
+        out.writeto(new, overwrite=True)
+        out.close()
     return new, touched, flux.size
 
 

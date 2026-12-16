@@ -104,15 +104,22 @@ class NIRPS(Instrument):
         self.param_set('HP_WIDTH', 500, source=func_name)
         # approximate mean resolution in lambda/dlambda
         self.param_set('APPROX_RESOLUTION', 80000, source=func_name)
-        # PCA2D reads the t.fits itself: they carry the telluric transmission
-        #    (Recon) and the sky emission that was subtracted (SKYCORR_SCI),
-        #    which this class does not return. The science fibre is A
+        # PCA2D_INPUT_FORMAT 'tfits' is a SHAPE label (one row per order), not
+        #    a reader: PCA2D reads this instrument's spectra through this
+        #    class (load_science_file, get_wave_solution,
+        #    load_blaze_from_science), same as every other step of LBL. The
+        #    extensions below are only used if input.reader is explicitly
+        #    set to 'native' on a real APERO t.fits, which carries the
+        #    telluric transmission (Recon) and the subtracted sky
+        #    (SKYCORR_SCI) that this class does not return; the science
+        #    fibre is A
         self.param_set('PCA2D_INPUT_FORMAT', 'tfits', source=func_name)
         self.param_set('PCA2D_TFITS_EXTENSIONS', source=func_name,
                        value=dict(flux='FluxA', wave='WaveA',
                                   blaze='BlazeA', recon='Recon',
                                   sky='SKYCORR_SCI'))
-        # the files of a science folder PCA2D reads
+        # the files of a science folder PCA2D reads, when INPUT_FILE does not
+        #    say (lbl_pca2d guesses the files' shared ending otherwise)
         self.param_set('PCA2D_INPUT_PATTERN', '*t.fits', source=func_name)
         # several exposures are taken per visit: PCA2D coadds each night
         self.param_set('PCA2D_NIGHTLY_STACK', True, source=func_name)

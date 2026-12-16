@@ -667,6 +667,8 @@ def lowpass_windows(input_vect, width):
     start = -width // 2
     stop = nvect + width // 2
     step = width // 4
+    if step < 1:
+        step = 1
     nmax = 0
     if stop > start:
         nmax = (stop - start + step - 1) // step

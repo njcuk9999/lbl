@@ -2439,7 +2439,8 @@ def write_components_fits(
         highpass: str = 'log_sub', weights: Optional[np.ndarray] = None,
         parity: Optional[np.ndarray] = None, min_fraction: float = 0.2,
         templates: Optional[np.ndarray] = None,
-        mean_mode: Optional[str] = None) -> None:
+        mean_mode: Optional[str] = None, earth_basis: str = '',
+        earth_basis_id: str = '') -> None:
     """Everything needed to rebuild a spectrum, in one file.
 
     Three extensions. BASIS carries the magic grid, the star-frame
@@ -2484,6 +2485,12 @@ def write_components_fits(
                            'definition of the `constrained` flag')
     header['R2'] = (1.0 - chi2_best / chi2_null,
                      'on the median-subtracted cube')
+    if earth_basis:
+        # the observer basis was frozen from an earlier fit (--earth-basis),
+        #   not fitted on this cube: correct_file carries this into every
+        #   corrected spectrum's own header (PCA2FRZ)
+        header['EARTHBAS'] = (str(earth_basis), 'observer basis, frozen')
+        header['EARTHBID'] = (str(earth_basis_id), 'its BASISID')
 
     cols = [fits.Column(name='wavelength', format='D', unit='nm',
                          array=grid),
@@ -4730,7 +4737,9 @@ def main(argv: Optional[List[str]] = None) -> None:
         frame='observer', highpass='log_sub',
         weights=weights0, parity=parity,
         templates=templates if star_mean is not None else None,
-        mean_mode=str(args.mean))
+        mean_mode=str(args.mean),
+        earth_basis=str(frozen.name if frozen else ''),
+        earth_basis_id=str(frozen.ident if frozen else ''))
     # the mapped arrays go with the run that made them: they are scratch, they
     # are the size of the cube, and a folder of them left behind fills a disk
     if spill:

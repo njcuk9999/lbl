@@ -101,6 +101,19 @@ class LblPCA2DException(LblException):
         super().__init__(message)
 
 
+class LblPCA2DInsufficientRows(LblPCA2DException):
+    def __init__(self, message):
+        """
+        Constructor for an LBL PCA2D Exception raised when a fit has fewer
+        rows (exposures, or nights when stacked) than components: too
+        little data for the configured n_star/n_earth, not a configuration
+        or reading error. A wrap catches this one specifically
+        (lbl.pca2d.passes.preclean) and proceeds with the delivered,
+        uncorrected spectra rather than stopping the run.
+        """
+        super().__init__(message)
+
+
 class LblCurveFitException(Exception):
     def __init__(self, message: str, x=None, y=None, f=None,
                  p0=None, func=None, error=None):

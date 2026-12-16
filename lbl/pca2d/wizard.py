@@ -46,7 +46,7 @@ def _files(
         config: Dict[str, Any]
 ) -> Tuple[Optional[str], Optional[List[str]]]:
     root = config['input'].get('directory')
-    pattern = config['input'].get('pattern') or '*.fits'
+    pattern = config['input'].get('pattern') or '*'
     if not root or _is_placeholder(root):
         return None, None
     directory = spectra_dir(config)
@@ -71,22 +71,26 @@ def probe_files(config: Dict[str, Any],
     from . import readers as _readers
     # A T.FITS IS NOT THE ONLY VALID SPECTRUM. An instrument read through
     # its LBL class has no wavelength extension of the t.fits kind: its
-    # solution can be a table with another name. Asking the reader the
+    # solution can be a table with another name, and the file itself need
+    # not even be FITS (MaroonX is .hd5). Asking the reader the
     # configuration names for the grid therefore checks the same thing for
     # all of them, and much more than an extension name: that the file opens,
     # that LBL's class recognises it and that wavelengths come out of it.
+    # Only the explicit native (tfits) path needs a raw FITS open at all.
     out['bridged'] = not _readers.reads_natively(config)
-    try:
-        with robust_open(paths[0]) as hdulist:
-            out['extensions'] = [hdu_it.name for hdu_it in hdulist]
-            out['object'] = hdulist[0].header.get('OBJECT')
-    except Exception as exc:                                  # noqa: BLE001
-        out['error'] = '{}: {}'.format(type(exc).__name__, exc)
-        return out
+    if not out['bridged']:
+        try:
+            with robust_open(paths[0]) as hdulist:
+                out['extensions'] = [hdu_it.name for hdu_it in hdulist]
+                out['object'] = hdulist[0].header.get('OBJECT')
+        except Exception as exc:                              # noqa: BLE001
+            out['error'] = '{}: {}'.format(type(exc).__name__, exc)
+            return out
     try:
         if out['bridged']:
-            wave = np.asarray(_readers.read_any(paths[0], config)['wave'],
-                              dtype=float)
+            payload = _readers.read_any(paths[0], config)
+            wave = np.asarray(payload['wave'], dtype=float)
+            out['object'] = payload['meta'].get('object')
         else:
             # the instrument's wavelength extension (PCA2D_TFITS_EXTENSIONS)
             ext = (config.get('input') or {}).get('extensions') or {}
