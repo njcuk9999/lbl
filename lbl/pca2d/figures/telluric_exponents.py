@@ -36,10 +36,11 @@ from __future__ import annotations
 import argparse
 import glob
 import os
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 import matplotlib
 
-matplotlib.use("Agg")
+matplotlib.use('Agg')
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 from astropy.io import fits  # noqa: E402
@@ -51,7 +52,9 @@ RJD0 = 2400000.0
 FIXED_TOL = 1e-9
 
 
-def _first(header, keys, default=None):
+def _first(header: fits.Header,
+          keys: Optional[Union[str, List[str], Tuple[str, ...]]],
+          default: Any = None) -> Any:
     """The value of the first of `keys` (a keyword, a list of them, or None)
     that the header has."""
     if keys is None:
@@ -62,7 +65,10 @@ def _first(header, keys, default=None):
     return default
 
 
-def read_exponents(directory, keys, modes=None):
+def read_exponents(
+        directory: str, keys: Dict[str, Any],
+        modes: Optional[List[str]] = None
+) -> Optional[Dict[str, np.ndarray]]:
     """(rjd, water, dry, airmass, mode) of each cleaned spectrum in the
     directory. `keys` are the instrument's header keywords, {KW_*: keyword
     or list}, as its LBL class sets them.
@@ -72,23 +78,23 @@ def read_exponents(directory, keys, modes=None):
     a dispersion that is only the difference between the two.
     """
     rows = []
-    for path in sorted(glob.glob(os.path.join(directory, "*.fits"))):
+    for path in sorted(glob.glob(os.path.join(directory, '*.fits'))):
         try:
             header = fits.getheader(path)
         except Exception:                                     # noqa: BLE001
             continue
-        water = _first(header, keys.get("KW_TAU_H2O"))
+        water = _first(header, keys.get('KW_TAU_H2O'))
         if water is None:
             continue
-        mode = str(_first(header, keys.get("KW_DRS_MODE"), "")).strip()
+        mode = str(_first(header, keys.get('KW_DRS_MODE'), '')).strip()
         if modes and mode not in modes:
             continue
-        bjd = _first(header, keys.get("KW_BJD"))
+        bjd = _first(header, keys.get('KW_BJD'))
         rows.append((
             float(bjd) - RJD0 if bjd is not None else np.nan,
             float(water),
-            float(_first(header, keys.get("KW_TAU_OTHERS"), np.nan)),
-            float(_first(header, keys.get("KW_AIRMASS"), np.nan)),
+            float(_first(header, keys.get('KW_TAU_OTHERS'), np.nan)),
+            float(_first(header, keys.get('KW_AIRMASS'), np.nan)),
             mode,
         ))
     if not rows:
@@ -102,7 +108,7 @@ def read_exponents(directory, keys, modes=None):
     )
 
 
-def robust_sigma(values):
+def robust_sigma(values: np.ndarray) -> float:
     """The ROBUST standard deviation: 1.4826 times the median absolute
     deviation.
 
@@ -113,20 +119,20 @@ def robust_sigma(values):
     values = np.asarray(values, dtype=float)
     good = values[np.isfinite(values)]
     if good.size < 2:
-        return float("nan")
+        return float('nan')
     return float(mad_to_sigma * np.median(np.abs(good - np.median(good))))
 
 
-def dry_is_fixed(data):
+def dry_is_fixed(data: Dict[str, np.ndarray]) -> bool:
     """Was the dry component fixed to the airmass rather than fitted?"""
-    good = np.isfinite(data["dry"]) & np.isfinite(data["airmass"])
+    good = np.isfinite(data['dry']) & np.isfinite(data['airmass'])
     if not good.any():
         return False
-    return bool(np.max(np.abs(data["dry"][good] - data["airmass"][good]))
+    return bool(np.max(np.abs(data['dry'][good] - data['airmass'][good]))
                 < FIXED_TOL)
 
 
-def fit_line(x, y):
+def fit_line(x: np.ndarray, y: np.ndarray) -> Tuple[float, float]:
     """(slope, intercept) of the least squares, BOTH free.
 
     The intercept is free because an observatory at altitude sees less dry
@@ -141,28 +147,29 @@ def fit_line(x, y):
     return float(slope), float(intercept)
 
 
-def draw(data, out):
+def draw(data: Dict[str, np.ndarray], out: str) -> None:
     fixed = dry_is_fixed(data)
     with PdfPages(out) as pdf:
         # ---- page 1: the time series
         fig, axes = plt.subplots(3, 1, figsize=(9, 8), sharex=True)
-        axes[0].plot(data["rjd"], data["water"], "o", ms=4, color="C0")
-        axes[0].set_ylabel("H2O exponent")
-        axes[0].set_title("the water column, fitted exposure by exposure"
-                          " (TLPEH2O)", fontsize=10)
-        axes[1].plot(data["rjd"], data["dry"], "o", ms=4, color="C1")
-        axes[1].set_ylabel("dry exponent")
-        axes[1].set_title("everything else as one block, not per chemical"
-                          " species (TLPEOTR)%s"
-                          % ("   FIXED to the airmass" if fixed else ""),
+        axes[0].plot(data['rjd'], data['water'], 'o', ms=4, color='C0')
+        axes[0].set_ylabel('H2O exponent')
+        axes[0].set_title('the water column, fitted exposure by exposure'
+                          ' (TLPEH2O)', fontsize=10)
+        axes[1].plot(data['rjd'], data['dry'], 'o', ms=4, color='C1')
+        axes[1].set_ylabel('dry exponent')
+        axes[1].set_title('everything else as one block, not per chemical'
+                          ' species (TLPEOTR){0}'.format(
+                              '   FIXED to the airmass' if fixed else ''),
                           fontsize=10)
-        axes[2].plot(data["rjd"], data["airmass"], "o", ms=4, color="0.4")
-        axes[2].set_ylabel("airmass")
-        axes[2].set_xlabel("rjd")
+        axes[2].plot(data['rjd'], data['airmass'], 'o', ms=4, color='0.4')
+        axes[2].set_ylabel('airmass')
+        axes[2].set_xlabel('rjd')
         for ax in axes:
             ax.grid(alpha=0.3)
-        fig.suptitle("The telluric exponents of lbl_telluclean, %d exposures"
-                     % len(data["rjd"]))
+        fig.suptitle(
+            'The telluric exponents of lbl_telluclean, {0} exposures'.format(
+                len(data['rjd'])))
         fig.tight_layout()
         pdf.savefig(fig)
         plt.close(fig)
@@ -175,27 +182,27 @@ def draw(data, out):
         axes = [fig.add_subplot(gs[0, 0])]
         axes.append(fig.add_subplot(gs[1, 0], sharex=axes[0]))
         ax_hist = fig.add_subplot(gs[:, 1])
-        x, y = data["airmass"], data["dry"]
-        axes[0].plot(x, y, "o", ms=5, color="C1", label="the exposures")
+        x, y = data['airmass'], data['dry']
+        axes[0].plot(x, y, 'o', ms=5, color='C1', label='the exposures')
         span = np.linspace(np.nanmin(x) * 0.98, np.nanmax(x) * 1.02, 10)
-        axes[0].plot(span, span, "k--", lw=1.0,
-                     label="slope 1 through the origin")
+        axes[0].plot(span, span, 'k--', lw=1.0,
+                     label='slope 1 through the origin')
         slope, intercept = fit_line(x, y)
         if np.isfinite(slope):
-            axes[0].plot(span, slope * span + intercept, "-", lw=1.4,
-                         color="C3",
-                         label="fitted: %.3f x airmass %+.3f"
-                               % (slope, intercept))
+            axes[0].plot(span, slope * span + intercept, '-', lw=1.4,
+                         color='C3',
+                         label='fitted: {0:.3f} x airmass {1:+.3f}'.format(
+                             slope, intercept))
             resid = y - (slope * x + intercept)
         else:
             resid = np.full_like(y, np.nan)
-        axes[0].set_ylabel("dry exponent")
+        axes[0].set_ylabel('dry exponent')
         axes[0].legend(fontsize=8)
         axes[0].grid(alpha=0.3)
-        axes[1].plot(x, resid, "o", ms=5, color="C3")
-        axes[1].axhline(0.0, color="k", lw=1.0, ls=":")
-        axes[1].set_xlabel("airmass")
-        axes[1].set_ylabel("residual")
+        axes[1].plot(x, resid, 'o', ms=5, color='C3')
+        axes[1].axhline(0.0, color='k', lw=1.0, ls=':')
+        axes[1].set_xlabel('airmass')
+        axes[1].set_ylabel('residual')
         axes[1].grid(alpha=0.3)
 
         # THE HISTOGRAM OF THE RESIDUAL, to see the dispersion at a glance.
@@ -205,28 +212,29 @@ def draw(data, out):
         good = np.isfinite(resid)
         if good.sum() > 3:
             ax_hist.hist(resid[good], bins=max(8, int(np.sqrt(good.sum()))),
-                         orientation="horizontal", color="C3", alpha=0.75)
+                         orientation='horizontal', color='C3', alpha=0.75)
             spread = robust_sigma(resid[good])
             for sign in (-1, 1):
-                ax_hist.axhline(sign * spread, color="k", lw=0.9, ls="--")
-            ax_hist.axhline(float(np.median(resid[good])), color="k", lw=1.0)
-            ax_hist.set_title("MAD %.4f" % spread, fontsize=9)
-        ax_hist.set_xlabel("exposures")
+                ax_hist.axhline(sign * spread, color='k', lw=0.9, ls='--')
+            ax_hist.axhline(float(np.median(resid[good])), color='k', lw=1.0)
+            ax_hist.set_title('MAD {0:.4f}'.format(spread), fontsize=9)
+        ax_hist.set_xlabel('exposures')
         ax_hist.grid(alpha=0.3)
         ax_hist.set_ylim(axes[1].get_ylim())
         plt.setp(axes[0].get_xticklabels(), visible=False)
         if fixed:
-            note = ("THE DRY EXPONENT IS FIXED to the airmass in the fit: the"
-                    " cloud is on the line by CONSTRUCTION\nand the residual"
-                    " is zero. This page checks the constraint, it does not"
-                    " measure it.")
+            note = ('THE DRY EXPONENT IS FIXED to the airmass in the fit: the'
+                    ' cloud is on the line by CONSTRUCTION\nand the residual'
+                    ' is zero. This page checks the constraint, it does not'
+                    ' measure it.')
         else:
-            note = ("the dry exponent is FITTED freely; residual against the"
-                    " fitted line: MAD %.4f (raw rms %.4f)\na nonzero"
-                    " intercept is expected, the observatory being at"
-                    " altitude"
-                    % (robust_sigma(resid), float(np.nanstd(resid, ddof=1))))
-        fig.suptitle("The dry exponent against the airmass\n%s" % note,
+            note = (
+                'the dry exponent is FITTED freely; residual against the'
+                ' fitted line: MAD {0:.4f} (raw rms {1:.4f})\na nonzero'
+                ' intercept is expected, the observatory being at'
+                ' altitude'.format(
+                    robust_sigma(resid), float(np.nanstd(resid, ddof=1))))
+        fig.suptitle('The dry exponent against the airmass\n{0}'.format(note),
                      fontsize=10)
         # no tight_layout: the gridspec of this page already carries its
         # spacings, and tight_layout overrides them while warning that it
@@ -235,39 +243,41 @@ def draw(data, out):
         plt.close(fig)
 
 
-def parse_args(argv=None):
+def parse_args(
+        argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--science", required=True,
-                        help="the directory of the CLEANED spectra"
-                             " (<OBJECT>_tc)")
-    parser.add_argument("--instrument", required=True,
+    parser.add_argument('--science', required=True,
+                        help='the directory of the CLEANED spectra'
+                             ' (<OBJECT>_tc)')
+    parser.add_argument('--instrument', required=True,
                         help="LBL's name for the instrument (INSTRUMENT)")
-    parser.add_argument("--data-source", required=True,
-                        help="its data source (DATA_SOURCE)")
-    parser.add_argument("--out", required=True)
-    parser.add_argument("--modes", default=None,
-                        help="the instrument modes kept (KW_DRS_MODE),"
-                             " separated by commas; all of them when not"
-                             " given")
+    parser.add_argument('--data-source', required=True,
+                        help='its data source (DATA_SOURCE)')
+    parser.add_argument('--out', required=True)
+    parser.add_argument('--modes', default=None,
+                        help='the instrument modes kept (KW_DRS_MODE),'
+                             ' separated by commas; all of them when not'
+                             ' given')
     return parser.parse_args(argv)
 
 
-def main(argv=None):
+def main(argv: Optional[List[str]] = None) -> None:
     args = parse_args(argv)
-    modes = [m for m in args.modes.split(",") if m] if args.modes else None
+    modes = [m for m in args.modes.split(',') if m] if args.modes else None
     from lbl.pca2d import readers
     inst = readers.profile(args.instrument, args.data_source)
     keys = {name: inst.params[name] if name in inst.params else None
-            for name in ("KW_TAU_H2O", "KW_TAU_OTHERS", "KW_BJD",
-                         "KW_AIRMASS", "KW_DRS_MODE")}
+            for name in ('KW_TAU_H2O', 'KW_TAU_OTHERS', 'KW_BJD',
+                         'KW_AIRMASS', 'KW_DRS_MODE')}
     data = read_exponents(args.science, keys, modes)
     if data is None:
-        raise SystemExit("no spectrum carrying %s in %s"
-                         % (keys["KW_TAU_H2O"], args.science))
+        emsg = 'no spectrum carrying {0} in {1}'
+        eargs = [keys['KW_TAU_H2O'], args.science]
+        raise SystemExit(emsg.format(*eargs))
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     draw(data, args.out)
-    print("%d exposures -> %s" % (len(data["rjd"]), args.out))
+    print('{0} exposures -> {1}'.format(len(data['rjd']), args.out))
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     main()

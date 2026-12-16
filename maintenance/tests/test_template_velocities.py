@@ -104,7 +104,8 @@ def test_pca2d_takes_the_own_template_s_velocities(tmp_path, monkeypatch):
     """whatever template the velocities are measured against, PCA2D's star
     frame follows those the object's own template fitted"""
     from astropy.table import Table
-    from lbl.recipes import lbl_pca2d, lbl_wrap
+    from lbl.recipes import lbl_pca2d
+    from lbl.science import wrap_steps
     path = tmp_path / 'LBL_Template_STAR_x.fits'
     table = Table(dict(FILENAME=['a.fits', 'b.fits', 'c.fits'],
                        VSYS=[10.0, 30.0, 20.0]))
@@ -112,7 +113,7 @@ def test_pca2d_takes_the_own_template_s_velocities(tmp_path, monkeypatch):
     fits.HDUList([fits.PrimaryHDU(), fits.BinTableHDU(table,
                                                       name='SCI_TABLE')]
                  ).writeto(path)
-    monkeypatch.setattr(lbl_wrap, '_template_of',
+    monkeypatch.setattr(wrap_steps, 'template_of',
                         lambda data_dir, name, instrument: str(path))
     said = []
     found = lbl_pca2d.object_velocities('STAR', 'VETTED_GL699',

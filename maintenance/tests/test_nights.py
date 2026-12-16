@@ -55,11 +55,11 @@ def test_the_sites_are_those_of_the_instruments():
     assert observatory_longitude("HARPN") == observatory_longitude("HARPSN")
     assert observatory_longitude(dict(EARTH_LOCATION="cfht")) == MAUNA_KEA
     # a Generic instrument has no site but the one its parameters give
-    with pytest.raises(ValueError, match="EARTH_LOCATION"):
+    with pytest.raises(base_classes.LblException, match="EARTH_LOCATION"):
         observatory_longitude("Generic")
-    with pytest.raises(ValueError, match="no class"):
+    with pytest.raises(base_classes.LblException, match="no class"):
         observatory_longitude("NOT_AN_INSTRUMENT")
-    with pytest.raises(ValueError):
+    with pytest.raises(base_classes.LblException):
         observatory_longitude(None)
 
 
@@ -85,7 +85,7 @@ def test_the_number_is_the_julian_day_of_the_local_date():
         list(night_number(JD, LA_SILLA) - 2400000)
     # the Chilean night that began on 2024-10-11: JD 2460595 at its noon UT
     assert list(night_number(JD, LA_SILLA)) == [2460595] * 3 + [2460596]
-    with pytest.raises(ValueError):
+    with pytest.raises(base_classes.LblException):
         night_number(JD, None)
 
 
@@ -199,7 +199,7 @@ def test_stacking_needs_the_observatory(tmp_path):
              for hm in ((5, 30), (11, 50), (12, 10), (15, 0))]
     _, labels = nights.group_files(files, True, longitude=MAUNA_KEA)
     assert labels == ["2024-10-11"] * 4
-    with pytest.raises(RuntimeError, match="local noon"):
+    with pytest.raises(base_classes.LblPCA2DException, match="local noon"):
         nights.group_files(files, True)
     # one row per file: no night, no observatory needed
     _, labels = nights.group_files(files, False)
@@ -267,7 +267,7 @@ def test_without_astropy_s_site_registry_it_says_what_is_missing(
     monkeypatch.setattr(EarthLocation, "_site_registry", None)
     with paths.set_temp_cache(str(tmp_path)), \
             conf.set_temp("allow_internet", False):
-        with pytest.raises(ValueError, match="sites.json"):
+        with pytest.raises(base_classes.LblException, match="sites.json"):
             astro.site_longitude("La Silla Observatory")
 
 
@@ -306,5 +306,6 @@ def test_the_time_of_an_s2d_comes_from_its_primary_header(tmp_path):
     mjd = s2d("r.NIRPS.ADP.x_S2D_A.fits", {"MJD-OBS": 60041.25})
     assert nights._stamp_from_header(mjd, 1) == dt.datetime(2023, 4, 7, 6)
     bare = s2d("r.NIRPS.ADP.y_S2D_A.fits", {})
-    with pytest.raises(RuntimeError, match="DATE-OBS or MJD-OBS"):
+    with pytest.raises(base_classes.LblPCA2DException,
+                       match="DATE-OBS or MJD-OBS"):
         nights.group_files([bare], True, extension=1, longitude=LA_SILLA)

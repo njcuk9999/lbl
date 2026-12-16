@@ -55,6 +55,8 @@ the noise model changes the weights, not which samples are masked.
 """
 from __future__ import annotations
 
+from typing import Any, Dict, List, Optional, Tuple
+
 import numpy as np
 
 #: the spacing of the nodes, in ln(lambda): about one order of NIRPS or
@@ -80,68 +82,71 @@ class NoiseModel:
     """alpha, and gamma and beta at nodes in wavelength, linear in
     ln(lambda) between them (NaN at a node no data reached)"""
 
-    def __init__(self, alpha, node_wave, node_gamma, node_beta):
+    def __init__(self, alpha: float, node_wave: np.ndarray,
+                node_gamma: np.ndarray, node_beta: np.ndarray) -> None:
         self.alpha = float(alpha)
         self.node_wave = np.asarray(node_wave, dtype=float)
         self.node_gamma = np.asarray(node_gamma, dtype=float)
         self.node_beta = np.asarray(node_beta, dtype=float)
 
-    def _at(self, values, wave):
+    def _at(self, values: np.ndarray, wave: np.ndarray) -> np.ndarray:
         good = np.isfinite(self.node_wave) & np.isfinite(values)
         if not good.any():
             return np.zeros_like(np.asarray(wave, dtype=float))
         return np.interp(np.log(wave), np.log(self.node_wave[good]),
                          values[good])
 
-    def gamma(self, wave):
+    def gamma(self, wave: np.ndarray) -> np.ndarray:
         return self._at(self.node_gamma, wave)
 
-    def beta(self, wave):
+    def beta(self, wave: np.ndarray) -> np.ndarray:
         return self._at(self.node_beta, wave)
 
-    def variance(self, sigma_p, wave):
+    def variance(self, sigma_p: np.ndarray, wave: np.ndarray) -> np.ndarray:
         """the variance of ln(f) of samples of photon sigma `sigma_p` (rows
         x columns) at the columns' wavelengths `wave`"""
         s2 = np.asarray(sigma_p, dtype=float) ** 2
         return (self.alpha * s2 + self.gamma(wave)[None, :]
                 + self.beta(wave)[None, :] * s2 * s2)
 
-    def arrays(self):
+    def arrays(self) -> Dict[str, Any]:
         """what fit.npz keeps of it"""
         return dict(noise_alpha=self.alpha, noise_node_wave=self.node_wave,
                     noise_node_gamma=self.node_gamma,
                     noise_node_beta=self.node_beta)
 
-    def describe(self, bands=((380, 700), (950, 1350), (1450, 1800),
-                              (1950, 2300), (2300, 2600))):
+    def describe(self, bands: Tuple[Tuple[int, int], ...] = (
+            (380, 700), (950, 1350), (1450, 1800),
+            (1950, 2300), (2300, 2600))) -> str:
         """the photon scale, and the modal noise (% of the flux) and the
         additive term per band"""
-        words = ["alpha %.2f" % self.alpha]
+        words = ['alpha {0:.2f}'.format(self.alpha)]
         for lo, hi in bands:
             inside = ((self.node_wave >= lo) & (self.node_wave < hi)
                       & np.isfinite(self.node_gamma))
             if not inside.any():
                 continue
-            words.append("%d-%d nm: modal %.2f%%, beta %.3g"
-                         % (lo, hi,
-                            100 * np.sqrt(np.median(self.node_gamma[inside])),
-                            np.median(self.node_beta[inside])))
-        return "; ".join(words)
+            words.append(
+                '{0}-{1} nm: modal {2:.2f}%, beta {3:.3g}'.format(
+                    lo, hi,
+                    100 * np.sqrt(np.median(self.node_gamma[inside])),
+                    np.median(self.node_beta[inside])))
+        return '; '.join(words)
 
 
-def from_fit(fit):
+def from_fit(fit: Any) -> Optional[NoiseModel]:
     """the model a fit.npz recorded (np.load's object), or None"""
-    files = list(getattr(fit, "files", None) or [])
-    if "noise_node_wave" not in files:
+    files = list(getattr(fit, 'files', None) or [])
+    if 'noise_node_wave' not in files:
         return None
-    wave = np.asarray(fit["noise_node_wave"], dtype=float)
+    wave = np.asarray(fit['noise_node_wave'], dtype=float)
     if not wave.size:
         return None
-    return NoiseModel(float(np.asarray(fit["noise_alpha"])), wave,
-                      fit["noise_node_gamma"], fit["noise_node_beta"])
+    return NoiseModel(float(np.asarray(fit['noise_alpha'])), wave,
+                      fit['noise_node_gamma'], fit['noise_node_beta'])
 
 
-def measure_columns(n_columns, edge=0):
+def measure_columns(n_columns: int, edge: int = 0) -> np.ndarray:
     """the columns the model is measured on: N_BLOCKS contiguous blocks of
     BLOCK_COLUMNS spread over the grid (contiguous, so that reading them
     from the cube's memory maps reads few pages); all of them for a small
@@ -154,12 +159,13 @@ def measure_columns(n_columns, edge=0):
                                      for s in starts]))
 
 
-def _robust_var(values):
+def _robust_var(values: np.ndarray) -> float:
     med = np.median(values)
     return (1.4826 * np.median(np.abs(values - med))) ** 2
 
 
-def fit_bins(bins, node_wave):
+def fit_bins(bins: List[Tuple[float, int, float, float, float]],
+            node_wave: np.ndarray) -> NoiseModel:
     """alpha, gamma and beta at the nodes from the bins [(wave, n,
     variance, mean sigma_p^2, mean sigma_p^4)], by non-negative least
     squares, each bin weighted by the inverse of the error of its variance,
@@ -193,7 +199,8 @@ def fit_bins(bins, node_wave):
     return NoiseModel(solution[0], node_wave, gamma, beta)
 
 
-def measure(residual, sigma_p, wave, dof=0.0):
+def measure(residual: np.ndarray, sigma_p: np.ndarray, wave: np.ndarray,
+           dof: float = 0.0) -> Optional[NoiseModel]:
     """
     The noise model from a fit's residuals.
 

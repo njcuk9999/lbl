@@ -19,6 +19,7 @@ from lbl.core import base_classes
 from lbl.core import io
 from lbl.core import math as mp
 from lbl.instruments import default
+from lbl.instruments import eso
 from lbl.instruments import essp
 
 # =============================================================================
@@ -44,6 +45,10 @@ BAND_WAVEMIN = 378.06
 # Define HARPS-N class
 # =============================================================================
 class HarpsN(Instrument):
+    #: the TNG writes HARPN in its headers' instrument name, where LBL's
+    #:    own family name is HARPSN
+    ALIASES = {'HARPN': 'HARPSN'}
+
     def __init__(self, params: base_classes.ParamDict,
                  args: base_classes.ParamDict, name: str = None):
         # get the name
@@ -403,7 +408,9 @@ class HarpsN(Instrument):
             return None
         # if we have a file defined use it
         if filename is not None:
-            blaze = io.load_fits(filename, kind='blaze fits file')
+            blaze, head = io.load_fits(filename, kind='blaze fits file',
+                                       primary_header=True)
+            blaze = self.zeros_as_nan(blaze, head)
             # deal with normalizing per order
             if normalize:
                 # get the blaze parameters (may be instrument specific)
@@ -962,7 +969,7 @@ class HarpsN_ORIG(HarpsN):
 # Define HARPS-N ESO class
 # =============================================================================
 # noinspection PyPep8Naming
-class HarpsN_ESO(HarpsN):
+class HarpsN_ESO(eso.ESOInstrument, HarpsN):
     def __init__(self, params: base_classes.ParamDict,
                  args: base_classes.ParamDict, name: str = None):
         # get the name
@@ -1135,7 +1142,9 @@ class HarpsN_ESO(HarpsN):
         #   default blaze of the setup (Instrument.blaze_path)
         abspath = self.blaze_path(calib_directory, blaze_file)
         # read blaze file (data and header)
-        blaze = io.load_fits(abspath, kind='blaze fits file')
+        blaze, head = io.load_fits(abspath, kind='blaze fits file',
+                                   primary_header=True)
+        blaze = self.zeros_as_nan(blaze, head)
         # load wave (we have to modify the blaze)
         sci_wave = self.get_wave_solution(science_file)
         # the blaze is not expressed as a flux density but the science
@@ -1218,7 +1227,9 @@ class HarpsN_ESO(HarpsN):
         :return: np.ndarray, the wave map. Shape = (num orders x num pixels)
         """
         # load wave map
-        wavemap = io.load_fits(science_filename, extnum=4)
+        wavemap, head = io.load_fits(science_filename, extnum=4,
+                                     primary_header=True)
+        wavemap = self.zeros_as_nan(wavemap, head)
         # ---------------------------------------------------------------------
         # Espresso wave solution is in Angstrom - convert to nm for consistency
         wavemap = wavemap / 10.0

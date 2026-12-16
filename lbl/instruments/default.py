@@ -49,6 +49,9 @@ USER_SOURCE_TAGS = ('[KWARGS]', '[CMD]', '[YAML]')
 class Instrument:
     name: str = 'None'
     params: ParamDict = ParamDict()
+    #: the headers' names this instrument's family is spelled under too
+    #:    (lbl.core.astro._family): empty unless a child class overrides it
+    ALIASES: Dict[str, str] = dict()
 
     def __init_subclass__(cls, **kwargs):
         """
@@ -97,6 +100,52 @@ class Instrument:
 
     def __str__(self) -> str:
         return 'Instrument[{0}]'.format(self.name)
+
+    def drs_mode_is_secondary(self, mode: Any) -> bool:
+        """
+        Whether a DRS mode (HIERARCH ESO INS MODE, or an instrument's own
+        equivalent keyword) belongs to the second of PCA2D_DRS_MODES' two
+        groups rather than the first (lbl.instruments.harps.Harps.
+        drs_mode_is_secondary overrides it for the EGGS fibre). No
+        instrument needs this unless its DRS writes more than one mode
+
+        :param mode: the header's value for this instrument's mode keyword
+                     (None when it has none)
+
+        :return: bool, False unless a child class overrides it
+        """
+        return False
+
+    def data_era(self, mjd: float) -> str:
+        """
+        This instrument's era of an exposure by its date, for an instrument
+        whose DRS changed enough between eras that one template must not
+        mix them (lbl.instruments.coralie.Coralie.data_era overrides it).
+        No instrument needs this unless it has such eras
+
+        :param mjd: float, the date of the exposure [MJD; a JD is taken too]
+
+        :return: str, '' unless a child class overrides it
+        """
+        return ''
+
+    def zeros_as_nan(self, data: np.ndarray,
+                     primary_header=None) -> np.ndarray:
+        """
+        A file's 0, read as NaN where this instrument's pipeline writes 0
+        for missing data (lbl.instruments.eso.ESOInstrument.zeros_as_nan
+        overrides it for an ESO pipeline's products). No instrument needs
+        this unless its pipeline does that; called by the method that
+        calls lbl.core.io.load_fits/load_fits_multi, not automatically
+        inside those functions
+
+        :param data: np.ndarray, the data read from a fits file
+        :param primary_header: the file's primary header, or None
+
+        :return: np.ndarray, data unchanged unless a child class overrides
+                 this
+        """
+        return data
 
     def __repr__(self) -> str:
         return self.__str__()
@@ -1104,7 +1153,7 @@ class Instrument:
             # the name as a disk under Windows can hold it (no colon): the
             #   window writes the blazes of ESO under it
             portable = os.path.join(calib_directory,
-                                    base.portable_name(blaze_file))
+                                    io.portable_name(blaze_file))
             if os.path.exists(portable):
                 return portable
         default = self.default_blaze_file()
@@ -1114,19 +1163,20 @@ class Instrument:
                 msg = ('Blaze {0} is not in {1}: the default blaze of {2} {3}'
                        ' is used instead ({4}), for this spectrum and every'
                        ' other whose own blaze is missing')
-                log.warning(msg.format(blaze_file, calib_directory,
-                                       self.params['INSTRUMENT'],
-                                       self.params['DATA_SOURCE'], default))
+                margs = [blaze_file, calib_directory,
+                        self.params['INSTRUMENT'],
+                        self.params['DATA_SOURCE'], default]
+                log.warning(msg.format(*margs))
             return default
         emsg = ('Blaze {0} is not in {1}, and {2} {3} has no default blaze:'
                 ' put the blaze of the night there, or a blaze of this'
                 ' setup as {4}, which is then used for every spectrum whose'
                 ' own blaze is missing')
-        raise base_classes.LblException(emsg.format(
-            blaze_file, calib_directory, self.params['INSTRUMENT'],
-            self.params['DATA_SOURCE'],
-            default or 'DATA_DIR/models/default-blaze/blaze_<INSTRUMENT>_'
-                       '<DATA_SOURCE>.fits'))
+        eargs = [blaze_file, calib_directory, self.params['INSTRUMENT'],
+                self.params['DATA_SOURCE'],
+                default or 'DATA_DIR/models/default-blaze/blaze_'
+                           '<INSTRUMENT>_<DATA_SOURCE>.fits']
+        raise base_classes.LblException(emsg.format(*eargs))
 
     def load_blaze(self, filename: str, science_file: Optional[str] = None,
                    normalize: bool = True):

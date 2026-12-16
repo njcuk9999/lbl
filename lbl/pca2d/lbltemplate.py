@@ -36,6 +36,7 @@ from __future__ import annotations
 import os
 import shutil
 import time
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 from astropy.io import fits
@@ -54,14 +55,16 @@ TEMPLATE_VERSION = 2
 
 #: the header keyword of a template written here. A template without it was
 #: written by LBL, and is never overwritten from here.
-PROVENANCE = "PCA2TPL"
+PROVENANCE = 'PCA2TPL'
 
 #: the TEMPLATE columns LBL's own writer reads out of its `props`
-COLUMNS = ("flux", "eflux", "rms", "flux_odd", "eflux_odd", "rms_odd",
-           "flux_even", "eflux_even", "rms_even")
+COLUMNS = ('flux', 'eflux', 'rms', 'flux_odd', 'eflux_odd', 'rms_odd',
+           'flux_even', 'eflux_even', 'rms_even')
 
 
-def mean_star(fit):
+def mean_star(
+        fit: Any
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """ln f of the star per order parity (even, odd), and what it is made of.
 
     Each star component at its mean amplitude over the exposures the fit kept,
@@ -69,25 +72,29 @@ def mean_star(fit):
     (zero unless --mean iterate or the one-shot template). Returns
     (ln_star (2, M), mean amplitudes (K,), components P (K, M)).
     """
-    files = list(getattr(fit, "files", fit.keys()))
-    a = np.asarray(fit["a"], dtype=float)
-    P = np.asarray(fit["P"], dtype=float)
-    keep = (~np.asarray(fit["rejected"], dtype=bool) if "rejected" in files
-            else np.ones(len(a), dtype=bool))
-    abar = a[keep].mean(axis=0)
-    if "templates" in files:
-        T = np.atleast_2d(np.asarray(fit["templates"], dtype=float))
-    elif "template" in files:
-        T = np.atleast_2d(np.asarray(fit["template"], dtype=float))
+    files = list(getattr(fit, 'files', fit.keys()))
+    amplitudes = np.asarray(fit['a'], dtype=float)
+    components = np.asarray(fit['P'], dtype=float)
+    keep = (~np.asarray(fit['rejected'], dtype=bool) if 'rejected' in files
+            else np.ones(len(amplitudes), dtype=bool))
+    abar = amplitudes[keep].mean(axis=0)
+    if 'templates' in files:
+        templates = np.atleast_2d(np.asarray(fit['templates'], dtype=float))
+    elif 'template' in files:
+        templates = np.atleast_2d(np.asarray(fit['template'], dtype=float))
     else:
-        T = np.zeros((1, P.shape[1]))
-    if T.shape[0] == 1:
-        T = np.repeat(T, 2, axis=0)
-    return (abar @ P)[None, :] + T[:2], abar, P
+        templates = np.zeros((1, components.shape[1]))
+    if templates.shape[0] == 1:
+        templates = np.repeat(templates, 2, axis=0)
+    return (abar @ components)[None, :] + templates[:2], abar, components
 
 
-def star_coverage(cube, fit, chunk=16, block=40000):
-    """How well the fit saw each star-frame sample per parity, and what it left.
+def star_coverage(
+        cube: Any, fit: Any, chunk: int = 16,
+        block: Optional[int] = 40000
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """How well the fit saw each star-frame sample per parity, and what
+    it left.
 
     The weights the fit read from the cube (twoframe.load_cube, its defaults),
     carried into the star's frame by each exposure's own shift and kept only
@@ -120,64 +127,90 @@ def star_coverage(cube, fit, chunk=16, block=40000):
     (2, M), rows per parity (2,), residual mean (2, M), NaN where unseen).
     """
     grid = np.asarray(cube_grid(cube))
-    m = grid.size
-    _, _, w1, meta = load_cube(cube, dtype=np.float32, columns=np.arange(0, 1))
-    n = w1.shape[0]
-    if len(fit["berv"]) != n:
-        raise SystemExit("the fit has %d rows and the cube %d: it was not made on"
-                         " this cube" % (len(fit["berv"]), n))
-    parity = row_parity(meta, n) % 2
-    files = list(getattr(fit, "files", fit.keys()))
-    keep = (~np.asarray(fit["rejected"], dtype=bool) if "rejected" in files
-            else np.ones(n, dtype=bool))
-    delta = -pixel_shift(np.asarray(fit["berv"], dtype=float), float(fit["dv"]))
+    dim_samples = grid.size
+    _, _, probe_weights, meta = load_cube(cube, dtype=np.float32,
+                                          columns=np.arange(0, 1))
+    dim_rows = probe_weights.shape[0]
+    if len(fit['berv']) != dim_rows:
+        emsg = ('the fit has {0:d} rows and the cube {1:d}: it was not made'
+               ' on this cube')
+        eargs = [len(fit['berv']), dim_rows]
+        raise SystemExit(emsg.format(*eargs))
+    parity = row_parity(meta, dim_rows) % 2
+    files = list(getattr(fit, 'files', fit.keys()))
+    keep = (~np.asarray(fit['rejected'], dtype=bool) if 'rejected' in files
+            else np.ones(dim_rows, dtype=bool))
+    delta = -pixel_shift(np.asarray(fit['berv'], dtype=float),
+                         float(fit['dv']))
     reach = int(np.ceil(np.abs(delta).max())) + 2
-    margin = reach + 16                     # the shift, and the kernel's 8 on either side
-    P, a = np.asarray(fit["P"], dtype=float), np.asarray(fit["a"], dtype=float)
-    Q, b = np.asarray(fit["Q"], dtype=float), np.asarray(fit["b"], dtype=float)
-    means, group = fit_means(fit, meta, n, m)
-    T, tgroup = fit_templates(fit, meta, n, m)
-    count, wsum, rsum = np.zeros((2, m)), np.zeros((2, m)), np.zeros((2, m))
-    step = m if block is None else int(block)
-    for c0 in range(0, m, step):
-        c1 = min(c0 + step, m)
-        a0, b0 = max(0, c0 - margin), min(m, c1 + margin)
-        _, data, w, _ = load_cube(cube, dtype=np.float32, columns=np.arange(a0, b0),
-                                  **fit_weight_settings(fit))
-        shifter = LanczosShifter(b0 - a0, a=8, max_shift=reach)
-        Tf = shifter.prepare(T[:, a0:b0]) if np.any(T[:, a0:b0]) else None
-        inner = slice(c0 - a0, c1 - a0)
-        for start in range(0, n, chunk):
-            stop = min(start + chunk, n)
+    margin = reach + 16         # the shift, and the kernel's 8 on either side
+    components = np.asarray(fit['P'], dtype=float)
+    amplitudes = np.asarray(fit['a'], dtype=float)
+    observer_basis = np.asarray(fit['Q'], dtype=float)
+    offsets = np.asarray(fit['b'], dtype=float)
+    means, group = fit_means(fit, meta, dim_rows, dim_samples)
+    templates, tgroup = fit_templates(fit, meta, dim_rows, dim_samples)
+    count = np.zeros((2, dim_samples))
+    wsum = np.zeros((2, dim_samples))
+    rsum = np.zeros((2, dim_samples))
+    step = dim_samples if block is None else int(block)
+    for block_start in range(0, dim_samples, step):
+        block_stop = min(block_start + step, dim_samples)
+        margin_start = max(0, block_start - margin)
+        margin_stop = min(dim_samples, block_stop + margin)
+        _, data, weight, _ = load_cube(
+            cube, dtype=np.float32,
+            columns=np.arange(margin_start, margin_stop),
+            **fit_weight_settings(fit))
+        shifter = LanczosShifter(margin_stop - margin_start, half_width=8,
+                                 max_shift=reach)
+        window = templates[:, margin_start:margin_stop]
+        shifted_templates = (shifter.prepare(window)
+                             if np.any(window) else None)
+        inner = slice(block_start - margin_start, block_stop - margin_start)
+        for start in range(0, dim_rows, chunk):
+            stop = min(start + chunk, dim_rows)
             rows = slice(start, stop)
-            model = star_model(P[:, a0:b0], a[rows], shifter, delta[rows],
-                               stop - start, b0 - a0)
-            if Tf is not None:
-                model += carried_means(Tf, tgroup, shifter, delta, start, stop)
-            model += b[rows] @ Q[:, a0:b0]
-            model += means[:, a0:b0][group[rows]]
-            weighted = np.where(w[rows] > 0, w[rows] * (data[rows] - model), 0.0)
+            model = star_model(components[:, margin_start:margin_stop],
+                               amplitudes[rows], shifter, delta[rows],
+                               stop - start, margin_stop - margin_start)
+            if shifted_templates is not None:
+                model += carried_means(shifted_templates, tgroup, shifter,
+                                       delta, start, stop)
+            model += offsets[rows] @ observer_basis[
+                :, margin_start:margin_stop]
+            model += means[:, margin_start:margin_stop][group[rows]]
+            weighted = np.where(weight[rows] > 0,
+                               weight[rows] * (data[rows] - model), 0.0)
             del model
-            carried = shifter.rows(w[rows], -delta[rows])
+            carried = shifter.rows(weight[rows], -delta[rows])
             carried_r = shifter.rows(weighted, -delta[rows])
             live = live_mask(carried) & keep[rows, None]
             carried = np.where(live, carried, 0.0)[:, inner]
             carried_r = np.where(live, carried_r, 0.0)[:, inner]
             live = live[:, inner]
-            for p in (0, 1):
-                sel = parity[rows] == p
+            for parity_it in (0, 1):
+                sel = parity[rows] == parity_it
                 if sel.any():
-                    count[p, c0:c1] += live[sel].sum(axis=0)
-                    wsum[p, c0:c1] += carried[sel].sum(axis=0)
-                    rsum[p, c0:c1] += carried_r[sel].sum(axis=0)
-        del data, w
-    per_parity = np.array([np.sum(keep & (parity == p)) for p in (0, 1)])
-    with np.errstate(invalid="ignore", divide="ignore"):
-        resid = np.where(wsum > 0, rsum / np.where(wsum > 0, wsum, 1.0), np.nan)
+                    count[parity_it, block_start:block_stop] += (
+                        live[sel].sum(axis=0))
+                    wsum[parity_it, block_start:block_stop] += (
+                        carried[sel].sum(axis=0))
+                    rsum[parity_it, block_start:block_stop] += (
+                        carried_r[sel].sum(axis=0))
+        del data, weight
+    per_parity = np.array([np.sum(keep & (parity == parity_it))
+                           for parity_it in (0, 1)])
+    with np.errstate(invalid='ignore', divide='ignore'):
+        resid = np.where(wsum > 0,
+                        rsum / np.where(wsum > 0, wsum, 1.0), np.nan)
     return grid, count, wsum, per_parity, resid
 
 
-def template_columns(ln_star, count, wsum, rows, min_fraction=0.5):
+def template_columns(
+        ln_star: np.ndarray, count: np.ndarray, wsum: np.ndarray,
+        rows: np.ndarray, min_fraction: float = 0.5
+) -> Dict[str, np.ndarray]:
     """The TEMPLATE table's flux, eflux and rms, overall and per parity.
 
     flux is exp(ln f) of the star: a high-passed template with its continuum at
@@ -190,29 +223,36 @@ def template_columns(ln_star, count, wsum, rows, min_fraction=0.5):
     """
     out = {}
     seen = []
-    for p, name in ((0, "even"), (1, "odd")):
-        ok = (count[p] >= min_fraction * max(rows[p], 1)) & (wsum[p] > 0)
-        with np.errstate(invalid="ignore", divide="ignore"):
-            sigma = np.where(ok, 1.0 / np.sqrt(wsum[p] / np.maximum(count[p], 1)), np.nan)
-        flux = np.where(ok, np.exp(ln_star[p]), np.nan)
-        out["flux_" + name] = flux
-        out["rms_" + name] = flux * sigma
-        out["eflux_" + name] = out["rms_" + name].copy()
-        seen.append(ok)
-    wt = [np.where(seen[p], wsum[p], 0.0) for p in (0, 1)]
-    nt = [np.where(seen[p], count[p], 0.0) for p in (0, 1)]
-    total = wt[0] + wt[1]
-    with np.errstate(invalid="ignore", divide="ignore"):
-        ln = np.where(total > 0, (ln_star[0] * wt[0] + ln_star[1] * wt[1])
-                      / np.where(total > 0, total, 1.0), np.nan)
-        flux = np.where(total > 0, np.exp(ln), np.nan)
-        out["flux"] = flux
-        out["rms"] = flux / np.sqrt(total / np.maximum(nt[0] + nt[1], 1))
-    out["eflux"] = out["rms"].copy()
+    for parity_it, name in ((0, 'even'), (1, 'odd')):
+        valid = (count[parity_it] >= min_fraction * max(rows[parity_it], 1)
+                ) & (wsum[parity_it] > 0)
+        with np.errstate(invalid='ignore', divide='ignore'):
+            precision = wsum[parity_it] / np.maximum(count[parity_it], 1)
+            sigma = np.where(valid, 1.0 / np.sqrt(precision), np.nan)
+        flux = np.where(valid, np.exp(ln_star[parity_it]), np.nan)
+        out['flux_' + name] = flux
+        out['rms_' + name] = flux * sigma
+        out['eflux_' + name] = out['rms_' + name].copy()
+        seen.append(valid)
+    masked_weights = [np.where(seen[parity_it], wsum[parity_it], 0.0)
+                      for parity_it in (0, 1)]
+    masked_counts = [np.where(seen[parity_it], count[parity_it], 0.0)
+                     for parity_it in (0, 1)]
+    total = masked_weights[0] + masked_weights[1]
+    with np.errstate(invalid='ignore', divide='ignore'):
+        log_flux = np.where(
+            total > 0,
+            (ln_star[0] * masked_weights[0] + ln_star[1] * masked_weights[1])
+            / np.where(total > 0, total, 1.0), np.nan)
+        flux = np.where(total > 0, np.exp(log_flux), np.nan)
+        out['flux'] = flux
+        out['rms'] = flux / np.sqrt(
+            total / np.maximum(masked_counts[0] + masked_counts[1], 1))
+    out['eflux'] = out['rms'].copy()
     return out
 
 
-def lbl_instrument(config_file, object_name):
+def lbl_instrument(config_file: str, object_name: str) -> Any:
     """LBL's reader for this spectrograph, set on one object.
 
     The same call lbl.check_profile makes, so the template is written by the
@@ -220,24 +260,31 @@ def lbl_instrument(config_file, object_name):
     """
     from lbl.instruments import select
     args = select.parse_args(
-        ["INSTRUMENT", "DATA_DIR", "DATA_SOURCE", "DATA_TYPE", "INPUT_FILE"],
+        ['INSTRUMENT', 'DATA_DIR', 'DATA_SOURCE', 'DATA_TYPE', 'INPUT_FILE'],
         dict(config_file=os.path.abspath(config_file)), __name__, parse=False)
     inst = select.load_instrument(args, plogger=None)
-    for key in ("OBJECT_SCIENCE", "OBJECT_COMPARISON"):
+    for key in ('OBJECT_SCIENCE', 'OBJECT_COMPARISON'):
         inst.params[key] = object_name
     return inst
 
 
-def lbl_paths(inst):
+def lbl_paths(
+        inst: Any
+) -> Tuple[Optional[str], Optional[str], str]:
     """(template, mask, models folder): where LBL keeps them for the object."""
     from lbl.instruments import select
     dirs = select.make_all_directories(inst)
-    return (inst.template_file(dirs["TEMPLATE_DIR"], "science", required=False),
-            inst.mask_file(dirs["MODEL_DIR"], dirs["MASK_DIR"], required=False),
-            dirs["MODEL_DIR"])
+    return (inst.template_file(dirs['TEMPLATE_DIR'], 'science',
+                               required=False),
+            inst.mask_file(dirs['MODEL_DIR'], dirs['MASK_DIR'],
+                           required=False),
+            dirs['MODEL_DIR'])
 
 
-def write_template(inst, path, grid, columns, science_files, dv_ms, provenance):
+def write_template(
+        inst: Any, path: str, grid: np.ndarray,
+        columns: Dict[str, np.ndarray], science_files: List[str],
+        dv_ms: float, provenance: Dict[str, Tuple[Any, str]]) -> str:
     """The star template, in LBL's format and by LBL's own writer.
 
     Every column and header keyword LBL writes is here, and made the way LBL
@@ -247,16 +294,19 @@ def write_template(inst, path, grid, columns, science_files, dv_ms, provenance):
     zero for every exposure: LBL puts there the offset its template step used
     to register each spectrum, and the fit registers none.
     """
+    flux_keys = ('flux', 'flux_odd', 'flux_even')
     savgol = inst.calculate_savgol_template(
         dv_grid=float(dv_ms),
-        flux_dict={key: columns[key] for key in ("flux", "flux_odd", "flux_even")})
-    sci_table, bervs = {}, []
+        flux_dict={key: columns[key] for key in flux_keys})
+    sci_table: Dict[str, Any] = {}
+    bervs: List[Any] = []
     for filename in science_files:
         header = inst.load_header(filename)
         berv = inst.get_berv(header)
         bervs.append(berv)
-        sci_table = inst.populate_sci_table(filename, sci_table, header, berv=berv)
-    sci_table["VSYS"] = np.zeros(len(science_files))
+        sci_table = inst.populate_sci_table(filename, sci_table, header,
+                                            berv=berv)
+    sci_table['VSYS'] = np.zeros(len(science_files))
     _, refhdr = inst.load_science_file(science_files[-1])
     for key, (value, comment) in provenance.items():
         refhdr.__setitem__(key, value, comment)
@@ -264,13 +314,13 @@ def write_template(inst, path, grid, columns, science_files, dv_ms, provenance):
     props = dict(wavelength=np.asarray(grid, dtype=float),
                  template_coverage=coverage, total_nobs_berv=coverage,
                  template_nobs=len(science_files), savgol_fluxes=savgol,
-                 template_type="LBL_SAVGOL" if savgol else "LBL_NON_SAVGOL",
+                 template_type='LBL_SAVGOL' if savgol else 'LBL_NON_SAVGOL',
                  **{key: columns[key] for key in COLUMNS})
     inst.write_template(path, props, refhdr, sci_table)
     return path
 
 
-def is_ours(path):
+def is_ours(path: str) -> bool:
     """Whether a template on disk was written here rather than by LBL."""
     try:
         return bool(fits.getheader(path, 0).get(PROVENANCE))
@@ -278,12 +328,15 @@ def is_ours(path):
         return False
 
 
-def mask_systemic(mask_file):
+def mask_systemic(mask_file: str) -> float:
     """The systemic velocity, m/s, that LBL's mask step measured (SYSTVELO)."""
-    return float(fits.getheader(mask_file, 0)["SYSTVELO"])
+    return float(fits.getheader(mask_file, 0)['SYSTVELO'])
 
 
-def write_strpca(models_dir, prefix, grid, P, flux, systemic_ms, run=""):
+def write_strpca(
+        models_dir: str, prefix: str, grid: np.ndarray,
+        components: np.ndarray, flux: np.ndarray, systemic_ms: float,
+        run: str = '') -> Dict[str, str]:
     """The star's variability directions as LBL RESPROJ tables, STRPCA2..N.
 
     One table per star component past the first, with LBL's two columns.
@@ -303,29 +356,32 @@ def write_strpca(models_dir, prefix, grid, P, flux, systemic_ms, run=""):
     rest = np.asarray(grid, dtype=float) / doppler(float(systemic_ms) / 1000.0)
     seen = np.isfinite(flux)
     tables = {}
-    for k in range(1, P.shape[0]):
-        name = "STRPCA%d" % (k + 1)
-        filename = "%s_%s.fits" % (name, prefix)
+    for component_it in range(1, components.shape[0]):
+        name = 'STRPCA{0:d}'.format(component_it + 1)
+        filename = '{0}_{1}.fits'.format(name, prefix)
         table = Table()
-        table["wavelength"] = rest
-        table["flux"] = flux
-        table["fractional_gradient"] = np.where(seen, flux * P[k], 0.0)
-        table.meta.update({"PCA2COMP": k + 1, "SYSTVELO": float(systemic_ms),
-                           "PCA2RUN": str(run)[:60]})
-        table.write(model_path(models_dir, "resproj", filename),
+        table['wavelength'] = rest
+        table['flux'] = flux
+        table['fractional_gradient'] = np.where(
+            seen, flux * components[component_it], 0.0)
+        table.meta.update({'PCA2COMP': component_it + 1,
+                           'SYSTVELO': float(systemic_ms),
+                           'PCA2RUN': str(run)[:60]})
+        table.write(model_path(models_dir, 'resproj', filename),
                     overwrite=True)
         tables[name] = filename
     return tables
 
 
-def _aliased(source):
+def _aliased(source: str) -> bool:
     """Whether LBL source divides the residual through an alias of it."""
     import re
-    return bool(re.search(r"^\s*frac_diff_seg\s*=\s*diff_seg\s*$", source, re.M)
-                and re.search(r"^\s*frac_diff_seg\s*/=", source, re.M))
+    return bool(
+        re.search(r'^\s*frac_diff_seg\s*=\s*diff_seg\s*$', source, re.M)
+        and re.search(r'^\s*frac_diff_seg\s*/=', source, re.M))
 
 
-def _divided_in_place(source):
+def _divided_in_place(source: str) -> bool:
     """Whether a numba kernel divides the residual itself, element by element.
 
     LBL's compiled line loop, in lbl/core/fastmath.py, does the same division
@@ -333,10 +389,10 @@ def _divided_in_place(source):
     alias to find.
     """
     import re
-    return bool(re.search(r"^\s*diff_seg\[\w+\]\s*/=", source, re.M))
+    return bool(re.search(r'^\s*diff_seg\[\w+\]\s*/=', source, re.M))
 
 
-def resproj_divides_in_place(package_dir=None):
+def resproj_divides_in_place(package_dir: Optional[str] = None) -> bool:
     """Whether an LBL projects every RESPROJ table after the first on a
     residual it has already divided.
 
@@ -359,61 +415,67 @@ def resproj_divides_in_place(package_dir=None):
             general_file = inspect.getsourcefile(general)
             package_dir = os.path.dirname(os.path.dirname(general_file))
         found = False
-        for rel, test in ((os.path.join("science", "general.py"), _aliased),
-                          (os.path.join("core", "fastmath.py"),
+        for rel, test in ((os.path.join('science', 'general.py'), _aliased),
+                          (os.path.join('core', 'fastmath.py'),
                            _divided_in_place)):
             path = os.path.join(package_dir, rel)
             if os.path.exists(path):
-                with open(path, encoding="utf-8") as handle:
+                with open(path, encoding='utf-8') as handle:
                     found = found or test(handle.read())
         return found
     except Exception:                                          # noqa: BLE001
         return False
 
 
-def fit_stamp(fit_path):
+def fit_stamp(fit_path: str) -> str:
     """What identifies a fit on disk: its modification time and its size."""
     stat = os.stat(fit_path)
-    return "%s %d" % (time.strftime("%Y-%m-%dT%H:%M:%S",
-                                    time.localtime(stat.st_mtime)), stat.st_size)
+    stamp = time.strftime('%Y-%m-%dT%H:%M:%S',
+                          time.localtime(stat.st_mtime))
+    return '{0} {1:d}'.format(stamp, stat.st_size)
 
 
-def stamp(path):
+def stamp(path: str) -> Optional[str]:
     """The PCA2FIT a template carries, None if it has none."""
     try:
-        return fits.getheader(path, 0).get("PCA2FIT")
+        return fits.getheader(path, 0).get('PCA2FIT')
     except OSError:
         return None
 
 
-def star_fwhm(fit):
+def star_fwhm(fit: Any) -> int:
     """The FWHM, in samples, the fit smoothed its star side to (fit.npz
     star_fwhm, from twoframe.star_smooth); 0 when it did not, or when the fit
     carries no such key."""
-    files = list(getattr(fit, "files", fit.keys()))
-    return int(fit["star_fwhm"]) if "star_fwhm" in files else 0
+    files = list(getattr(fit, 'files', fit.keys()))
+    return int(fit['star_fwhm']) if 'star_fwhm' in files else 0
 
 
-def template_stamp(fit_path):
+def template_stamp(fit_path: str) -> str:
     """PCA2FIT: the fit's stamp and the template rule, so that a template made
     from the same fit by another rule is made again."""
     # a template made from a smoothed star carries the width in its stamp, so
     # one is never taken for the other and the smoothed one is made afresh
     fwhm = star_fwhm(np.load(fit_path))
-    return "%s t%d%s" % (fit_stamp(fit_path), TEMPLATE_VERSION,
-                         " s%d" % fwhm if fwhm else "")
+    return '{0} t{1:d}{2}'.format(
+        fit_stamp(fit_path), TEMPLATE_VERSION,
+        ' s{0:d}'.format(fwhm) if fwhm else '')
 
 
-def parity_split(columns):
+def parity_split(columns: Dict[str, np.ndarray]) -> float:
     """rms of ln(flux_even / flux_odd) wherever the template has both parities:
     how differently the two see the star, as written for LBL."""
-    with np.errstate(invalid="ignore", divide="ignore"):
-        d = np.log(columns["flux_even"]) - np.log(columns["flux_odd"])
-    both = np.isfinite(d)
-    return float(np.std(d[both])) if both.any() else float("nan")
+    with np.errstate(invalid='ignore', divide='ignore'):
+        log_ratio = (np.log(columns['flux_even'])
+                     - np.log(columns['flux_odd']))
+    both = np.isfinite(log_ratio)
+    return float(np.std(log_ratio[both])) if both.any() else float('nan')
 
 
-def build(cube, fit_path, config_file, object_name, science_files, path, run=""):
+def build(
+        cube: Any, fit_path: str, config_file: str, object_name: str,
+        science_files: List[str], path: str,
+        run: str = '') -> Tuple[float, int, float]:
     """The fit's star template, written to `path` by LBL's writer.
 
     Each parity is the star block at its mean amplitude plus that parity's
@@ -421,7 +483,7 @@ def build(cube, fit_path, config_file, object_name, science_files, path, run="")
     covers, star components, rms of the even-minus-odd residual means).
     """
     fit = np.load(fit_path)
-    ln_star, _, P = mean_star(fit)
+    ln_star, _, components = mean_star(fit)
     grid, count, wsum, rows, resid = star_coverage(cube, fit)
     # Where the fit smoothed its star side (twoframe.star_smooth), the part of
     # the template it did not fit, each parity's residual mean, goes through
@@ -430,28 +492,32 @@ def build(cube, fit_path, config_file, object_name, science_files, path, run="")
     fwhm = star_fwhm(fit)
     if fwhm:
         from .resolution import smooth
-        resid = np.array([np.where(np.isfinite(r),
-                                   smooth(np.where(np.isfinite(r), r, 0.0), fwhm),
-                                   np.nan) for r in resid])
+        resid = np.array([
+            np.where(np.isfinite(residual_it),
+                    smooth(np.where(np.isfinite(residual_it), residual_it,
+                                    0.0), fwhm),
+                    np.nan)
+            for residual_it in resid])
     ln_star = ln_star + np.where(np.isfinite(resid), resid, 0.0)
     columns = template_columns(ln_star, count, wsum, rows)
     inst = lbl_instrument(config_file, object_name)
     from .provenance import stamp as code_stamp
     provenance = {
-        PROVENANCE: (str(run)[:60], "LBL template from the pca2d star block"),
-        "PCA2FIT": (template_stamp(fit_path), "the fit.npz it came from, and rule"),
-        "PCA2NSTR": (int(P.shape[0]), "star components in that fit"),
-        "PCA2GIT": (code_stamp(), "pca2d commit that wrote it, + if modified"),
+        PROVENANCE: (str(run)[:60], 'LBL template from the pca2d star block'),
+        'PCA2FIT': (template_stamp(fit_path),
+                   'the fit.npz it came from, and rule'),
+        'PCA2NSTR': (int(components.shape[0]), 'star components in that fit'),
+        'PCA2GIT': (code_stamp(), 'pca2d commit that wrote it, + if modified'),
     }
     if os.path.exists(path):
         os.remove(path)
     write_template(inst, path, grid, columns, science_files,
-                   1000.0 * float(fit["dv"]), provenance)
-    return (float(np.isfinite(columns["flux"]).mean()), int(P.shape[0]),
-            parity_split(columns))
+                   1000.0 * float(fit['dv']), provenance)
+    return (float(np.isfinite(columns['flux']).mean()),
+            int(components.shape[0]), parity_split(columns))
 
 
-def place(made, slot):
+def place(made: str, slot: str) -> str:
     """Put the template made for a run where LBL looks for it.
 
     Returns what was done: "copied" into an empty slot, "same" when the slot
@@ -460,36 +526,42 @@ def place(made, slot):
     """
     if os.path.exists(slot):
         if not is_ours(slot):
-            return "theirs"
+            return 'theirs'
         if stamp(slot) == stamp(made):
-            return "same"
-        done = "replaced"
+            return 'same'
+        done = 'replaced'
     else:
-        done = "copied"
+        done = 'copied'
         os.makedirs(os.path.dirname(os.path.abspath(slot)), exist_ok=True)
-    part = slot + ".part"
+    part = slot + '.part'
     shutil.copyfile(made, part)
     os.replace(part, slot)
     return done
 
 
-def strpca_from(fit, template, mask, models_dir, prefix, run=""):
-    """write_strpca from the files a run leaves: its fit, its template, LBL's mask.
+def strpca_from(fit: str, template: str, mask: str, models_dir: str,
+                prefix: str, run: str = '') -> Dict[str, str]:
+    """write_strpca from the files a run leaves: its fit, its template,
+    LBL's mask.
 
     What a run's LBL wrap script (run_lbl.py, from lbl.write_runner) calls
     between LBL's mask step and its velocities, since the rest frame the
     tables are written in is the one that mask measured.
     """
     if not os.path.exists(mask):
-        raise SystemExit("no LBL mask at %s, and the STRPCA tables are written in"
-                         " the rest frame it measures: LBL's mask step has to"
-                         " run first" % mask)
-    P = np.asarray(np.load(fit)["P"], dtype=float)
-    table = Table.read(template, hdu="TEMPLATE")
-    grid = np.asarray(table["wavelength"], dtype=float)
-    if grid.size != P.shape[1]:
-        raise SystemExit("%s has %d samples and the fit's components %d: they are"
-                         " not from the same run" % (template, grid.size, P.shape[1]))
-    return write_strpca(models_dir, prefix, grid, P,
-                        np.asarray(table["flux"], dtype=float),
+        emsg = ("no LBL mask at {0}, and the STRPCA tables are written in "
+               "the rest frame it measures: LBL's mask step has to run "
+               "first")
+        eargs = [mask]
+        raise SystemExit(emsg.format(*eargs))
+    components = np.asarray(np.load(fit)['P'], dtype=float)
+    table = Table.read(template, hdu='TEMPLATE')
+    grid = np.asarray(table['wavelength'], dtype=float)
+    if grid.size != components.shape[1]:
+        emsg = ("{0} has {1:d} samples and the fit's components {2:d}: they "
+               "are not from the same run")
+        eargs = [template, grid.size, components.shape[1]]
+        raise SystemExit(emsg.format(*eargs))
+    return write_strpca(models_dir, prefix, grid, components,
+                        np.asarray(table['flux'], dtype=float),
                         mask_systemic(mask), run)

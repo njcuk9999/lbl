@@ -616,9 +616,9 @@ def compute_parallel(inst: InstrumentsType, ctx: Dict[str, Any],
         lbl_path = os.path.dirname(os.path.dirname(os.path.dirname(
             os.path.abspath(__file__))))
         env = dict(os.environ)
+        existing_path = env.get('PYTHONPATH', '').split(os.pathsep)
         env['PYTHONPATH'] = os.pathsep.join(
-            [lbl_path] + [p for p in env.get('PYTHONPATH', '').split(os.pathsep)
-                          if len(p) > 0])
+            [lbl_path] + [p for p in existing_path if len(p) > 0])
         cmd = [sys.executable, '-c', WORKER_COMMAND, task_file, lbl_path]
         with open(log_file, 'w') as lfile:
             proc = subprocess.Popen(cmd, env=env, stdout=lfile,

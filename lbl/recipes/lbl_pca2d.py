@@ -99,6 +99,7 @@ from lbl.core import base_classes
 __NAME__ = 'lbl_pca2d.py'
 __STRNAME__ = 'LBL PCA2D'
 LblException = base_classes.LblException
+LblPCA2DException = base_classes.LblPCA2DException
 #: what the corrected object is called, after the object it comes from
 SUFFIX = '_pca2d'
 #: what the folder of an object's residuals adds to its name
@@ -168,7 +169,7 @@ def nominal_path() -> str:
 
 def read_nominal() -> dict:
     from lbl.pca2d.config import read_yaml
-    with open(nominal_path(), encoding="utf-8") as handle:
+    with open(nominal_path(), encoding='utf-8') as handle:
         return read_yaml(handle) or {}
 
 
@@ -188,8 +189,8 @@ def known_keys(nominal: dict) -> dict:
 
 def compare(pca2d) -> bool:
     """Whether LBL measures the delivered object as well (PCA2D compare)."""
-    return bool(pca2d.get('compare', True)) if isinstance(pca2d, dict) \
-        else bool(pca2d)
+    return (bool(pca2d.get('compare', True)) if isinstance(pca2d, dict)
+            else bool(pca2d))
 
 
 def settings(pca2d, report=True) -> tuple:
@@ -204,8 +205,10 @@ def settings(pca2d, report=True) -> tuple:
     if pca2d is True:
         pca2d = dict()
     if not isinstance(pca2d, dict):
-        raise LblException('PCA2D must be a dict (or True for the nominal'
-                           ' set), not {0!r}'.format(pca2d))
+        emsg = ('PCA2D must be a dict (or True for the nominal set), not'
+               ' {0!r}')
+        eargs = [pca2d]
+        raise LblException(emsg.format(*eargs))
     nominal = read_nominal()
     known = known_keys(nominal)
     switches = dict(DEFAULTS, figures=bool(report))
@@ -215,9 +218,10 @@ def settings(pca2d, report=True) -> tuple:
     def put(path, value):
         section, _, key = path.partition('.')
         if path in MANAGED:
-            raise LblException('PCA2D cannot set {0}: lbl_pca2d puts the'
-                               ' spectra and the products where LBL expects'
-                               ' them'.format(path))
+            emsg = ('PCA2D cannot set {0}: lbl_pca2d puts the spectra and'
+                   ' the products where LBL expects them')
+            eargs = [path]
+            raise LblException(emsg.format(*eargs))
         if section not in known or key not in known[section]:
             unknown.append(path)
             return
@@ -236,12 +240,12 @@ def settings(pca2d, report=True) -> tuple:
         else:
             unknown.append(name)
     if unknown:
-        raise LblException(
-            'PCA2D does not know {0}. It takes {1}, the short names {2}, and'
-            ' any key of lbl/pca2d/nominal.yaml as "section.key" or as a dict'
-            ' per section ({3})'.format(
-                ', '.join(sorted(unknown)), ', '.join(DEFAULTS),
-                ', '.join(sorted(ALIASES)), ', '.join(sorted(known))))
+        emsg = ('PCA2D does not know {0}. It takes {1}, the short names'
+               ' {2}, and any key of lbl/pca2d/nominal.yaml as'
+               ' "section.key" or as a dict per section ({3})')
+        eargs = [', '.join(sorted(unknown)), ', '.join(DEFAULTS),
+                ', '.join(sorted(ALIASES)), ', '.join(sorted(known))]
+        raise LblException(emsg.format(*eargs))
     for name in ('n_star', 'n_earth'):
         if switches[name] is not None:
             switches[name] = int(switches[name])
@@ -250,7 +254,7 @@ def settings(pca2d, report=True) -> tuple:
     from lbl.pca2d.config import free_star_components
     try:
         free_star_components(switches['n_star'])
-    except ValueError as exc:
+    except LblPCA2DException as exc:
         raise LblException('PCA2D {0}'.format(exc))
     if 'n_star' in overrides.get('twoframe', dict()):
         raise LblException('PCA2D: give n_star, which counts the star\'s'
@@ -299,7 +303,7 @@ def frozen_basis(pca2d, instrument: str, data_source, data_dir: str,
                                     data_dir, instrument, data_source))
         # and the grid the cube will be made on
         frozen.check_domain(run_domain(instrument, data_source, overrides))
-    except ValueError as exc:
+    except LblPCA2DException as exc:
         raise LblException('PCA2D input_name: {0}'.format(exc))
     return frozen
 
@@ -317,28 +321,29 @@ def star_template(data_dir: str, name: str, comparison: str,
 
     :return: dict(file, velocity, v_object, v_template), velocities in m/s
     """
-    from lbl.recipes.lbl_wrap import _template_of
+    from lbl.science.wrap_steps import template_of
     from lbl.report import series
 
-    template = _template_of(data_dir, comparison, instrument)
+    template = template_of(data_dir, comparison, instrument)
     if template is None:
-        raise LblException(
-            'PCA2D: OBJECT_COMPARISON of {0} is {1}, and there is no template'
-            ' of {1} in {2}: make it, or put one there under LBL\'s name'
-            .format(name, comparison, os.path.join(data_dir, 'templates')))
+        emsg = ('PCA2D: OBJECT_COMPARISON of {0} is {1}, and there is no'
+               ' template of {1} in {2}: make it, or put one there under'
+               ' LBL\'s name')
+        eargs = [name, comparison, os.path.join(data_dir, 'templates')]
+        raise LblException(emsg.format(*eargs))
     masks = sorted(glob.glob(os.path.join(
         data_dir, 'masks', 'LBL_Mask_{0}_full_*.fits'.format(comparison))))
-    masks = [m for m in masks if str(instrument).lower() in
-             os.path.basename(m).lower()] or masks
+    masks = [mask_file for mask_file in masks if str(instrument).lower() in
+             os.path.basename(mask_file).lower()] or masks
     rdb = os.path.join(data_dir, 'lblrdb',
                        'lbl_{0}_{1}.rdb'.format(name, comparison))
     if not masks or not os.path.exists(rdb):
-        raise LblException(
-            'PCA2D: {0} against the template of {1} needs an LBL pass on the'
-            ' delivered spectra first, for the velocities ({2}{3}): PCA2D'
-            ' compare=True makes it'.format(
-                name, comparison, rdb if not os.path.exists(rdb) else '',
-                '' if masks else ' and the mask of {0}'.format(comparison)))
+        emsg = ('PCA2D: {0} against the template of {1} needs an LBL pass'
+               ' on the delivered spectra first, for the velocities'
+               ' ({2}{3}): PCA2D compare=True makes it')
+        eargs = [name, comparison, rdb if not os.path.exists(rdb) else '',
+                '' if masks else ' and the mask of {0}'.format(comparison)]
+        raise LblException(emsg.format(*eargs))
     from astropy.io import fits as _fits
     v_template = float(_fits.getheader(masks[0])['SYSTVELO'])
     v_object = float(np.nanmedian(series.read_rdb(rdb)['vrad']))
@@ -409,8 +414,10 @@ def request_stamp(request: dict, switches: dict, files: list,
     blob = dict(request=request,
                 counts=[free_star_components(switches['n_star']),
                         switches['n_earth']],
-                files=[(os.path.basename(f), os.path.getsize(f),
-                        int(os.path.getmtime(f))) for f in files])
+                files=[(os.path.basename(file_path),
+                        os.path.getsize(file_path),
+                        int(os.path.getmtime(file_path)))
+                       for file_path in files])
     blob['nominal'] = nominal_digest(instrument, data_source)
     text = json.dumps(blob, sort_keys=True, default=str).encode()
     return hashlib.sha1(text).hexdigest()[:12]
@@ -434,9 +441,10 @@ def lbl_products(data_dir: str, name: str, science_subdir: str = 'science',
     before it is matched."""
     token = re.compile(r'(^|[_.\-]){0}([_.\-]|$)'.format(re.escape(name)))
     science = os.path.join(data_dir, science_subdir)
-    longer = sorted((d for d in (os.listdir(science)
-                                 if os.path.isdir(science) else [])
-                     if d.startswith(name + '_')), key=len, reverse=True)
+    longer = sorted((other_name for other_name in (
+        os.listdir(science) if os.path.isdir(science) else [])
+                     if other_name.startswith(name + '_')),
+                    key=len, reverse=True)
     found = []
     for sub in folders:
         folder = os.path.join(data_dir, sub)
@@ -492,9 +500,11 @@ def supersede(data_dir: str, corr_dir: str, name: str, work: str, log,
                 shutil.rmtree(path)
             else:
                 os.remove(path)
-        log('the previous pass\'s %s and what LBL made from it (%d items,'
-            ' %.1f GB) deleted: an earlier pass of this run, the next one'
-            ' made from it' % (name, len(going), total / 1e9), 'info')
+        msg = ('the previous pass\'s {0} and what LBL made from it ({1}'
+               ' items, {2:.1f} GB) deleted: an earlier pass of this run,'
+               ' the next one made from it')
+        margs = [name, len(going), total / 1e9]
+        log(msg.format(*margs), 'info')
         return
     stamp = datetime.datetime.now().strftime('%y%m%d_%H%M%S')
     aside = os.path.join(work, 'superseded', stamp)
@@ -505,9 +515,11 @@ def supersede(data_dir: str, corr_dir: str, name: str, work: str, log,
         os.makedirs(os.path.dirname(target), exist_ok=True)
         total += size_of(path)
         shutil.move(path, target)
-    log('the previous %s and what LBL made from it (%d items, %.1f GB) moved'
-        ' to %s: another correction, so none of it may be reused'
-        % (name, len(going), total / 1e9, aside), 'warn')
+    msg = ('the previous {0} and what LBL made from it ({1} items,'
+           ' {2:.1f} GB) moved to {3}: another correction, so none of it'
+           ' may be reused')
+    margs = [name, len(going), total / 1e9, aside]
+    log(msg.format(*margs), 'warn')
 
 
 def pdf_binder() -> bool:
@@ -577,8 +589,10 @@ def object_orbits(name: str, files: list, data_dir: str, log) -> list:
                                                               'reference')
                              else str(orbit[key]))
                        for key in ORBIT_KEYS if orbit.get(key) is not None})
-    log('PCA2D: the star frame of %s follows its %d known orbit(s) (%s), '
-        'not the BERV alone' % (name, len(orbits), found['catalog']), 'info')
+    msg = ('PCA2D: the star frame of {0} follows its {1} known orbit(s)'
+           ' ({2}), not the BERV alone')
+    margs = [name, len(orbits), found['catalog']]
+    log(msg.format(*margs), 'info')
     return orbits
 
 
@@ -601,8 +615,8 @@ def object_velocities(name: str, comparison, data_dir: str, instrument: str,
     spectrum's best), else from the template's table. {} when there is no
     template yet, or it holds no velocities."""
     _ = comparison
-    from lbl.recipes.lbl_wrap import _template_of
-    path = _template_of(data_dir, name, instrument)
+    from lbl.science.wrap_steps import template_of
+    path = template_of(data_dir, name, instrument)
     if path is None:
         return dict()
     try:
@@ -625,9 +639,9 @@ def object_velocities(name: str, comparison, data_dir: str, instrument: str,
         flat = bool(_fits.getheader(path).get('SMALLRV', False))
     except Exception:                                         # noqa: BLE001
         flat = False
-    if flat or 'VSYS' not in table.colnames \
-            or 'FILENAME' not in table.colnames \
-            or ('VKEP' in table.colnames and not iterated):
+    if (flat or 'VSYS' not in table.colnames
+            or 'FILENAME' not in table.colnames
+            or ('VKEP' in table.colnames and not iterated)):
         return dict()
     # THE VELOCITY BOX (lbl.science.velocity_box): the object's own, its
     #   best measurement of each spectrum (LBL's, else the template's; not
@@ -642,24 +656,31 @@ def object_velocities(name: str, comparison, data_dir: str, instrument: str,
     if len(boxed) >= 3 and np.std(list(boxed.values())) > 0:
         values = np.array(list(boxed.values()))
         median = float(np.median(values))
-        out = {key: (v - median) / 1000.0 for key, v in boxed.items()}
+        out = {key: (var_value - median) / 1000.0
+               for key, var_value in boxed.items()}
         kinds = sorted({box['spectra'][key]['by'] for key in boxed})
-        log('PCA2D: the star frame follows the velocities of %s in its '
-            'velocity box (%d spectra, %.1f m/s rms, measured by %s), not '
-            'the BERV alone' % (name, len(out), float(np.std(values)),
-                                ' and '.join(kinds)), 'info')
+        msg = ('PCA2D: the star frame follows the velocities of {0} in'
+               ' its velocity box ({1} spectra, {2:.1f} m/s rms, measured'
+               ' by {3}), not the BERV alone')
+        margs = [name, len(out), float(np.std(values)),
+                 ' and '.join(kinds)]
+        log(msg.format(*margs), 'info')
         return out
     vsys = np.asarray(table['VSYS'], dtype=float)
     good = np.isfinite(vsys)
     if good.sum() < 3 or not np.nanstd(vsys[good]) > 0:
         return dict()
     median = float(np.median(vsys[good]))
-    out = {os.path.basename(str(f)): float(v - median) / 1000.0
-           for f, v, ok in zip(table['FILENAME'], vsys, good) if ok}
-    log('PCA2D: the star frame follows the velocities the template of %s'
-        ' fitted freely (%d spectra, %.1f m/s rms, %s), not the BERV alone'
-        % (name, len(out), float(np.std(vsys[good])), os.path.basename(path)),
-        'info')
+    out = {os.path.basename(str(file_name)): float(
+               var_vsys - median) / 1000.0
+           for file_name, var_vsys, is_good
+           in zip(table['FILENAME'], vsys, good) if is_good}
+    msg = ('PCA2D: the star frame follows the velocities the template of'
+           ' {0} fitted freely ({1} spectra, {2:.1f} m/s rms, {3}), not'
+           ' the BERV alone')
+    margs = [name, len(out), float(np.std(vsys[good])),
+             os.path.basename(path)]
+    log(msg.format(*margs), 'info')
     return out
 
 
@@ -701,9 +722,10 @@ def write_request(path: str, objects: list, block: dict, cache_dir: str,
                 list(target.get('planets') or [])
                 + [float(orbit['period']) for orbit in found]))
     with open(path, 'w', encoding='utf-8') as handle:
-        handle.write('# what lbl_pca2d asked of pca2d for %s: the nominal'
+        handle.write('# what lbl_pca2d asked of pca2d for {0}: the nominal'
                      ' configuration\n# of lbl/pca2d, with each object\'s'
-                     ' block holding the PCA2D dict\n' % ', '.join(objects))
+                     ' block holding the PCA2D dict\n'.format(
+                         ', '.join(objects)))
         yaml.safe_dump(nominal, handle, sort_keys=False,
                        default_flow_style=False)
 
@@ -800,8 +822,9 @@ def correct(instrument, data_dir, objects, comparisons, data_source, pca2d,
     star_templates = []
     for name in objects:
         if not os.path.isdir(os.path.join(science_root, name)):
-            raise LblException('PCA2D: no folder {0}'.format(
-                os.path.join(science_root, name)))
+            emsg = 'PCA2D: no folder {0}'
+            eargs = [os.path.join(science_root, name)]
+            raise LblException(emsg.format(*eargs))
         comparison = comparisons.get(name)
         if comparison in (None, '', name):
             comparison = name + suffix
@@ -812,14 +835,15 @@ def correct(instrument, data_dir, objects, comparisons, data_source, pca2d,
             #   spectrum, at this star's velocity
             spec = star_template(data_dir, name, comparison, instrument)
             star_templates.append(spec)
-            log('OBJECT_COMPARISON of %s is %s, another star: its template'
-                ' %s is the star\'s spectrum in PCA2D, moved by %+.0f m/s'
-                ' (%s at %+.0f m/s in LBL, the template at %+.0f m/s, its'
-                ' mask\'s SYSTVELO), and LBL measures the corrected spectra'
-                ' against it' % (name, comparison,
-                                 os.path.basename(spec['file']),
-                                 spec['velocity'], name, spec['v_object'],
-                                 spec['v_template']), 'info')
+            msg = ('OBJECT_COMPARISON of {0} is {1}, another star: its'
+                   ' template {2} is the star\'s spectrum in PCA2D,'
+                   ' moved by {3:+.0f} m/s ({0} at {4:+.0f} m/s in LBL,'
+                   ' the template at {5:+.0f} m/s, its mask\'s SYSTVELO),'
+                   ' and LBL measures the corrected spectra against it')
+            margs = [name, comparison, os.path.basename(spec['file']),
+                     spec['velocity'], spec['v_object'],
+                     spec['v_template']]
+            log(msg.format(*margs), 'info')
         names[name] = (name + suffix, comparison)
     if any(star_templates):
         overrides.setdefault('twoframe', dict())['star_templates'] = [
@@ -828,8 +852,10 @@ def correct(instrument, data_dir, objects, comparisons, data_source, pca2d,
             for spec in star_templates]
 
     if skip not in (None, True, False):
-        raise LblException('SKIP_LBL_PCA2D is True, False or None (not given),'
-                           ' not {0!r}'.format(skip))
+        emsg = ('SKIP_LBL_PCA2D is True, False or None (not given), not'
+               ' {0!r}')
+        eargs = [skip]
+        raise LblException(emsg.format(*eargs))
     if skip is True and switches['overwrite']:
         raise LblException('SKIP_LBL_PCA2D=True keeps the correction on disk'
                            ' and PCA2D overwrite=True makes it again: one or'
@@ -842,8 +868,9 @@ def correct(instrument, data_dir, objects, comparisons, data_source, pca2d,
         overrides.setdefault('twoframe', dict())['earth_basis'] = frozen.path
         if not (isinstance(pca2d, dict) and 'n_earth' in pca2d):
             switches['n_earth'] = frozen.n_earth
-        log('PCA2D: the observer basis is %s, frozen' % frozen.describe(),
-            'info')
+        msg = 'PCA2D: the observer basis is {0}, frozen'
+        margs = [frozen.describe()]
+        log(msg.format(*margs), 'info')
     # the instrument's own number of observer components, when neither the
     #   PCA2D dict nor a frozen basis gives one
     if switches['n_earth'] is None:
@@ -854,13 +881,14 @@ def correct(instrument, data_dir, objects, comparisons, data_source, pca2d,
     #   tell PCA2D which they are, rather than its default for the
     #   instrument, which is one data source's
     if input_file in GENERIC_INPUT:
-        found = [f for name in objects for f in input_files(
+        found = [file_path for name in objects for file_path in input_files(
             os.path.join(science_root, name), input_file)]
         guessed = files_pattern(found)
         if guessed:
-            log('PCA2D: no INPUT_FILE given; the spectra of %s are read as'
-                ' %s, the end their names share' % (', '.join(objects),
-                                                    guessed), 'info')
+            msg = ('PCA2D: no INPUT_FILE given; the spectra of {0} are'
+                   ' read as {1}, the end their names share')
+            margs = [', '.join(objects), guessed]
+            log(msg.format(*margs), 'info')
             input_file = guessed
     block = request_block(overrides, instrument, data_source, input_file)
     os.makedirs(work, exist_ok=True)
@@ -881,10 +909,12 @@ def correct(instrument, data_dir, objects, comparisons, data_source, pca2d,
         source = velocities_from.get(name, name)
         if isinstance(source, dict):
             values = 1000.0 * np.array(list(source.values()), dtype=float)
-            log('PCA2D: the star frame of %s follows the velocities given'
-                ' (%d spectra, %.1f m/s rms), not the BERV alone'
-                % (name, len(source), float(np.std(values))
-                   if values.size else 0.0), 'info')
+            msg = ('PCA2D: the star frame of {0} follows the velocities'
+                   ' given ({1} spectra, {2:.1f} m/s rms), not the BERV'
+                   ' alone')
+            margs = [name, len(source),
+                     float(np.std(values)) if values.size else 0.0]
+            log(msg.format(*margs), 'info')
             return dict(source)
         if not source:
             return dict()
@@ -909,8 +939,9 @@ def correct(instrument, data_dir, objects, comparisons, data_source, pca2d,
     if injected:
         request['injection'] = injected
         for name, found in injected.items():
-            log('PCA2D: %s is an injection test, %s added to its BERV'
-                % (name, injection.describe(found)), 'info')
+            msg = 'PCA2D: {0} is an injection test, {1} added to its BERV'
+            margs = [name, injection.describe(found)]
+            log(msg.format(*margs), 'info')
     # the basis by its content, and how it is divided out (in full: shrunk
     #   by this star's own significance, it would be dropped): another basis
     #   is made again
@@ -919,21 +950,22 @@ def correct(instrument, data_dir, objects, comparisons, data_source, pca2d,
             id=frozen.ident, shrink=False,
             observer_first=bool(overrides.get('twoframe', dict()).get(
                 'observer_first', True)))
-    stamp = request_stamp(request, switches,
-                          [f for name in objects for f in files[name]],
-                          instrument, data_source)
+    stamp = request_stamp(
+        request, switches,
+        [file_path for name in objects for file_path in files[name]],
+        instrument, data_source)
     state_file = os.path.join(work, 'done.json')
     state = dict()
     if os.path.exists(state_file):
-        with open(state_file, encoding="utf-8") as handle:
+        with open(state_file, encoding='utf-8') as handle:
             state = json.load(handle)
     present = {name: glob.glob(os.path.join(science_root, names[name][0],
                                             '*.fits')) for name in objects}
     # a correction that finished: its done.json counts its files, and they
     #   are all there (one that was interrupted has no done.json)
-    on_disk = (all(present.values()) and {n: len(p) for n, p in
-                                          present.items()} == state.get(
-        'n_files'))
+    on_disk = (all(present.values())
+               and {obj_name: len(path_list) for obj_name, path_list in
+                    present.items()} == state.get('n_files'))
     same = state.get('stamp') == stamp
     # the stamp of the first of lbl_wrap's passes this one belongs to
     first = first or stamp
@@ -943,7 +975,7 @@ def correct(instrument, data_dir, objects, comparisons, data_source, pca2d,
     #   other pass
     chained = (first == stamp and not same and state.get('first') == stamp
                and passes_done(state, switches))
-    corrected = ', '.join(names[n][0] for n in objects)
+    corrected = ', '.join(names[obj_name][0] for obj_name in objects)
     # THE RESIDUALS (save_residuals) change nothing in the spectra, and are
     #   not in the stamp: asked, they must be on disk as done.json counted
     #   them, or the correction is made again to write them
@@ -951,49 +983,59 @@ def correct(instrument, data_dir, objects, comparisons, data_source, pca2d,
                      for name in objects}
     counted = state.get('residuals')
     residuals_there = counted is not None and all(
-        len(glob.glob(os.path.join(residual_dirs[n], '*.fits')))
-        == counted.get(n, -1) for n in objects)
+        len(glob.glob(os.path.join(residual_dirs[obj_name], '*.fits')))
+        == counted.get(obj_name, -1) for obj_name in objects)
     keep = on_disk and not switches['overwrite'] and skip is not False and (
         same or chained or skip is True)
     if keep and switches['save_residuals'] and not residuals_there:
         if skip is True:
-            log('PCA2D: SKIP_LBL_PCA2D=True keeps the correction in %s, made'
-                ' without its residuals: none are written' % corrected,
-                'warn')
+            msg = ('PCA2D: SKIP_LBL_PCA2D=True keeps the correction in'
+                   ' {0}, made without its residuals: none are written')
+            margs = [corrected]
+            log(msg.format(*margs), 'warn')
         else:
-            log('PCA2D: save_residuals, and the correction in %s has no'
-                ' residuals on disk: it is made again to write them'
-                % corrected, 'info')
+            msg = ('PCA2D: save_residuals, and the correction in {0} has'
+                   ' no residuals on disk: it is made again to write'
+                   ' them')
+            margs = [corrected]
+            log(msg.format(*margs), 'info')
             keep = False
     if keep:
         for name in objects:
             STATES[names[name][0]] = state_file
         if same:
-            log('PCA2D: this correction (%s) is already in %s, kept as it'
-                ' is. SKIP_LBL_PCA2D=False makes it again'
-                % (stamp, corrected), 'info')
+            msg = ('PCA2D: this correction ({0}) is already in {1}, kept'
+                   ' as it is. SKIP_LBL_PCA2D=False makes it again')
+            margs = [stamp, corrected]
+            log(msg.format(*margs), 'info')
         elif chained:
-            log('PCA2D: the correction in %s is the last of %s passes that'
-                ' started with this request (%s), %s: kept as it is.'
-                ' SKIP_LBL_PCA2D=False makes them again'
-                % (corrected, state.get('passes', '?'), stamp,
-                   'settled' if state.get('settled') else
-                   'not settled, as many as max_passes'), 'info')
+            msg = ('PCA2D: the correction in {0} is the last of {1}'
+                   ' passes that started with this request ({2}), {3}:'
+                   ' kept as it is. SKIP_LBL_PCA2D=False makes them'
+                   ' again')
+            margs = [corrected, state.get('passes', '?'), stamp,
+                     'settled' if state.get('settled') else
+                     'not settled, as many as max_passes']
+            log(msg.format(*margs), 'info')
             for name in objects:
                 KEPT_PASSES[names[name][0]] = state.get('passes')
         else:
-            log('PCA2D: SKIP_LBL_PCA2D=True, so the correction in %s (%s,'
-                ' made %s) is kept, although the settings, the input files'
-                ' or nominal.yaml changed since (%s now). Without'
-                ' SKIP_LBL_PCA2D, or with False, it is made again'
-                % (corrected, state.get('stamp'), state.get('when', '?'),
-                   stamp), 'warn')
+            msg = ('PCA2D: SKIP_LBL_PCA2D=True, so the correction in'
+                   ' {0} ({1}, made {2}) is kept, although the'
+                   ' settings, the input files or nominal.yaml changed'
+                   ' since ({3} now). Without SKIP_LBL_PCA2D, or with'
+                   ' False, it is made again')
+            margs = [corrected, state.get('stamp'), state.get('when', '?'),
+                     stamp]
+            log(msg.format(*margs), 'warn')
         for name in objects:
             RUNS[names[name][0]] = state.get('run_dir') or run_folder(work)
         return names
     if skip is True and not on_disk:
-        log('PCA2D: SKIP_LBL_PCA2D=True, but no finished correction in %s:'
-            ' it is made' % corrected, 'info')
+        msg = ('PCA2D: SKIP_LBL_PCA2D=True, but no finished correction'
+               ' in {0}: it is made')
+        margs = [corrected]
+        log(msg.format(*margs), 'info')
     request_file = os.path.join(work, 'request.yaml')
     write_request(request_file, objects, block,
                   os.path.join(pca2d_root, 'cache'),
@@ -1020,19 +1062,25 @@ def correct(instrument, data_dir, objects, comparisons, data_source, pca2d,
         argv += ['--residuals-dir', os.path.join(science_root,
                                                  '{object}' + rsuffix)]
     from lbl.pca2d.config import describe_star, free_star_components
-    log('PCA2D on %s%s -> %s' % (', '.join(objects),
-                                 ' together' if together else '',
-                                 ', '.join(names[n][0] for n in objects)),
-        'info')
-    log('PCA2D star: %s' % describe_star(
-        free_star_components(switches['n_star'])), 'info')
-    log('PCA2D observer: %d components, divided out of the spectra%s'
-        % (switches['n_earth'], ', FROZEN from %s' % frozen.describe()
-           if frozen is not None else ', fitted'), 'info')
+    msg = 'PCA2D on {0}{1} -> {2}'
+    margs = [', '.join(objects), ' together' if together else '',
+             ', '.join(names[obj_name][0] for obj_name in objects)]
+    log(msg.format(*margs), 'info')
+    msg = 'PCA2D star: {0}'
+    margs = [describe_star(free_star_components(switches['n_star']))]
+    log(msg.format(*margs), 'info')
+    observer_text = (', FROZEN from {0}'.format(frozen.describe())
+                     if frozen is not None else ', fitted')
+    msg = 'PCA2D observer: {0} components, divided out of the spectra{1}'
+    margs = [switches['n_earth'], observer_text]
+    log(msg.format(*margs), 'info')
     if overrides:
-        log('PCA2D asks %s' % ', '.join(
-            '%s.%s = %r' % (s, k, v) for s, kv in sorted(overrides.items())
-            for k, v in sorted(kv.items())), 'value')
+        msg = 'PCA2D asks {0}'
+        margs = [', '.join(
+            '{0}.{1} = {2!r}'.format(section, key, value)
+            for section, section_values in sorted(overrides.items())
+            for key, value in sorted(section_values.items()))]
+        log(msg.format(*margs), 'value')
     from lbl.pca2d import cli
     saved = sys.argv
     sys.argv = [__NAME__] + argv
@@ -1040,18 +1088,21 @@ def correct(instrument, data_dir, objects, comparisons, data_source, pca2d,
         cli.main(argv)
     except SystemExit as exc:
         if exc.code not in (None, 0):
-            raise LblException('PCA2D on {0} stopped (exit {1}); the run'
-                               ' folder is {2}'.format(', '.join(objects),
-                                                       exc.code, work))
+            emsg = ('PCA2D on {0} stopped (exit {1}); the run folder is'
+                   ' {2}')
+            eargs = [', '.join(objects), exc.code, work]
+            raise LblException(emsg.format(*eargs))
     finally:
         sys.argv = saved
     written = {name: sorted(glob.glob(os.path.join(science_root,
                                                    names[name][0], '*.fits')))
                for name in objects}
-    empty = [names[n][0] for n in objects if not written[n]]
+    empty = [names[obj_name][0] for obj_name in objects
+             if not written[obj_name]]
     if empty:
-        raise LblException('PCA2D wrote no corrected spectrum into '
-                           '{0}'.format(', '.join(empty)))
+        emsg = 'PCA2D wrote no corrected spectrum into {0}'
+        eargs = [', '.join(empty)]
+        raise LblException(emsg.format(*eargs))
     from lbl.pca2d.provenance import stamp as code_stamp
     run_dir = run_folder(work)
     # THE COMPONENTS OF THIS FIT, in DATA_DIR/pca2d/components (pca2d.basis):
@@ -1064,7 +1115,7 @@ def correct(instrument, data_dir, objects, comparisons, data_source, pca2d,
     resolved = os.path.join(run_dir, 'resolved_config.yaml')
     config = None
     if os.path.exists(resolved):
-        with open(resolved, encoding="utf-8") as handle:
+        with open(resolved, encoding='utf-8') as handle:
             config = read_yaml(handle)
     output = re.sub(r'[^0-9A-Za-z._+-]', '_',
                     str(switches['output_name'] or ''))
@@ -1074,22 +1125,28 @@ def correct(instrument, data_dir, objects, comparisons, data_source, pca2d,
         saved = pbasis.save(run_dir, observer_label, data_dir, list(objects),
                             instrument=instrument, config=config,
                             data_source=str(data_source or ''))
-        log('PCA2D: observer components saved, %s; another star reads them'
-            ' with PCA2D input_name=%r' % (saved, observer_label), 'value')
+        msg = ('PCA2D: observer components saved, {0}; another star'
+               ' reads them with PCA2D input_name={1!r}')
+        margs = [saved, observer_label]
+        log(msg.format(*margs), 'value')
         # what a run's SNR is matched against (the basis' INPUTS)
         from astropy.io import fits
         head = fits.getheader(saved)
         if head.get('SNRMED') is None:
-            log('PCA2D: the SNR of its input exposures is not known (the'
-                ' fit did not list them, %s): no SNR to match a run'
-                ' against' % pbasis.INPUTS_FILE, 'warn')
+            msg = ('PCA2D: the SNR of its input exposures is not known'
+                   ' (the fit did not list them, {0}): no SNR to match'
+                   ' a run against')
+            margs = [pbasis.INPUTS_FILE]
+            log(msg.format(*margs), 'warn')
         else:
-            log('PCA2D: its input exposures, median SNR %.1f (%d of them)'
-                % (head['SNRMED'], head.get('SNRN', 0)), 'value')
+            msg = ('PCA2D: its input exposures, median SNR {0:.1f} ({1}'
+                   ' of them)')
+            margs = [head['SNRMED'], head.get('SNRN', 0)]
+            log(msg.format(*margs), 'value')
     for saved in pbasis.save_stars(run_dir, data_dir, list(objects),
                                    instrument=instrument,
                                    name=output or label or None):
-        log('PCA2D: star components saved, %s' % saved, 'value')
+        log('PCA2D: star components saved, {0}'.format(saved), 'value')
     for name in objects:
         RUNS[names[name][0]] = run_dir
     # the residuals written, counted as the corrected spectra are: a later
@@ -1097,32 +1154,38 @@ def correct(instrument, data_dir, objects, comparisons, data_source, pca2d,
     #   rows are nights: counted as none)
     residuals = None
     if switches['save_residuals']:
-        residuals = {n: len(glob.glob(os.path.join(residual_dirs[n],
-                                                   '*.fits')))
-                     for n in objects}
+        residuals = {obj_name: len(glob.glob(os.path.join(
+            residual_dirs[obj_name], '*.fits'))) for obj_name in objects}
     for name in objects:
         STATES[names[name][0]] = state_file
     with open(state_file, 'w', encoding='utf-8') as handle:
         # first, passes, settled: lbl_wrap's passes (mark_passes)
-        json.dump(dict(stamp=stamp, objects=[names[n][0] for n in objects],
-                       first=first, passes=None, settled=False,
-                       run_dir=run_dir,
-                       n_files={n: len(w) for n, w in written.items()},
-                       residuals=residuals,
-                       code=code_stamp(), when=datetime.datetime.now(
-                       ).isoformat(timespec='seconds'),
-                       n_star=switches['n_star'],
-                       counts=[free_star_components(switches['n_star']),
-                               switches['n_earth']]),
-                  handle, indent=1)
+        state = dict(
+            stamp=stamp,
+            objects=[names[obj_name][0] for obj_name in objects],
+            first=first, passes=None, settled=False,
+            run_dir=run_dir,
+            n_files={obj_name: len(file_list)
+                     for obj_name, file_list in written.items()},
+            residuals=residuals,
+            code=code_stamp(),
+            when=datetime.datetime.now().isoformat(timespec='seconds'),
+            n_star=switches['n_star'],
+            counts=[free_star_components(switches['n_star']),
+                    switches['n_earth']])
+        json.dump(state, handle, indent=1)
     for name in objects:
-        log('PCA2D: %d corrected spectra of %d in %s; LBL goes on with %s'
-            % (len(written[name]), len(files[name]),
-               os.path.join(science_root, names[name][0]), names[name][0]),
-            'value')
+        msg = ('PCA2D: {0} corrected spectra of {1} in {2}; LBL goes on'
+               ' with {3}')
+        margs = [len(written[name]), len(files[name]),
+                 os.path.join(science_root, names[name][0]),
+                 names[name][0]]
+        log(msg.format(*margs), 'value')
         if residuals is not None:
-            log('PCA2D: %d residuals (ln f - savgol(ln f) - model) in %s'
-                % (residuals[name], residual_dirs[name]), 'value')
+            msg = ('PCA2D: {0} residuals (ln f - savgol(ln f) - model)'
+                   ' in {1}')
+            margs = [residuals[name], residual_dirs[name]]
+            log(msg.format(*margs), 'value')
     return names
 
 def passes_range(switches: dict) -> tuple:
@@ -1176,34 +1239,40 @@ def report(data_dir: str, delivered: str, corrected: str,
     try:
         run_dir = RUNS.get(corrected)
         if not run_dir or not os.path.isdir(run_dir):
-            log('no pca2d run folder for %s, so the report is LBL\'s alone'
-                % corrected, 'warn')
+            msg = ('no pca2d run folder for {0}, so the report is'
+                   ' LBL\'s alone')
+            margs = [corrected]
+            log(msg.format(*margs), 'warn')
             return lbl_report
         from lbl.pca2d import texreport
         # THE NAMES LBL USED, whatever the run's own configuration says: a
         # run made before the request carried lbl.suffix names the corrected
         # object <star>_PCA2D_<tag>, and its velocities would not be found
-        with open(os.path.join(run_dir, 'resolved_config.yaml'), encoding='utf-8') as handle:
+        with open(os.path.join(run_dir, 'resolved_config.yaml'),
+                  encoding='utf-8') as handle:
             config = yaml.safe_load(handle)
         if corrected.startswith(delivered):
-            config.setdefault('lbl', dict())['suffix'] = \
-                corrected[len(delivered):]
+            config.setdefault('lbl', dict())['suffix'] = (
+                corrected[len(delivered):])
         pdf = texreport.render(run_dir, config=config, lbl_dir=data_dir)
         if pdf is None:
             # no pdflatex: the figures bound in one PDF are the report
-            found = [p for p in glob.glob(os.path.join(run_dir, '*.pdf'))
-                     if not os.path.basename(p).startswith('components')]
+            found = [pdf_path for pdf_path in glob.glob(
+                os.path.join(run_dir, '*.pdf'))
+                     if not os.path.basename(pdf_path).startswith(
+                         'components')]
             pdf = max(found, key=os.path.getmtime) if found else None
         if pdf is None:
-            log('no pca2d report in %s' % run_dir, 'warn')
+            log('no pca2d report in {0}'.format(run_dir), 'warn')
             return lbl_report
         if not lbl_report or not os.path.exists(lbl_report):
-            log('the report of %s: %s' % (corrected, pdf), 'value')
+            log('the report of {0}: {1}'.format(corrected, pdf), 'value')
             return pdf
         if not pdf_binder():
-            log('pypdf is not installed (pip install pypdf), so the report is'
-                ' two files: pca2d\'s %s and LBL\'s %s' % (pdf, lbl_report),
-                'warn')
+            msg = ('pypdf is not installed (pip install pypdf), so the'
+                   ' report is two files: pca2d\'s {0} and LBL\'s {1}')
+            margs = [pdf, lbl_report]
+            log(msg.format(*margs), 'warn')
             return lbl_report
         from pypdf import PdfWriter
         writer = PdfWriter()
@@ -1213,13 +1282,17 @@ def report(data_dir: str, delivered: str, corrected: str,
         with open(whole, 'wb') as handle:
             writer.write(handle)
         os.replace(whole, lbl_report)
-        log('the report of %s, pca2d\'s (the velocities of %s beside them,'
-            ' the river plots, the components) and then LBL\'s, in one file:'
-            ' %s' % (corrected, delivered, lbl_report), 'value')
+        msg = ('the report of {0}, pca2d\'s (the velocities of {1}'
+               ' beside them, the river plots, the components) and'
+               ' then LBL\'s, in one file: {2}')
+        margs = [corrected, delivered, lbl_report]
+        log(msg.format(*margs), 'value')
         return lbl_report
     except Exception as exc:                                  # noqa: BLE001
-        log('the pca2d pages could not be added to the report (%s: %s)'
-            % (type(exc).__name__, exc), 'warn')
+        msg = ('the pca2d pages could not be added to the report'
+               ' ({0}: {1})')
+        margs = [type(exc).__name__, exc]
+        log(msg.format(*margs), 'warn')
         return lbl_report
 
 

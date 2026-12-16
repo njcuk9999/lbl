@@ -22,17 +22,22 @@ Pure functions, without side effects.
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 
+from lbl.core.base_classes import LblPCA2DException
 
-def night_of(bjd, longitude):
+
+def night_of(bjd: np.ndarray, longitude: float) -> np.ndarray:
     """The night of an exposure: nights.night_number, the cube's
     convention, cut at local noon at east longitude `longitude` [deg]."""
     from .nights import night_number
     return night_number(bjd, longitude)
 
 
-def holdout_rows(bjd, which, longitude):
+def holdout_rows(bjd: np.ndarray, which: str, longitude: float
+                 ) -> np.ndarray:
     """The rows to hold out of the fit: the nights of even or odd rank.
 
     The rank is that of the night among the distinct nights, by increasing
@@ -43,14 +48,15 @@ def holdout_rows(bjd, which, longitude):
     share its fate. The nights are cut at local noon at east longitude
     `longitude` [deg] (nights.run_longitude).
     """
-    if which not in ("even", "odd"):
-        raise ValueError("holdout is 'even' or 'odd', not %r" % (which,))
+    if which not in ('even', 'odd'):
+        emsg = "holdout is 'even' or 'odd', not {0!r}".format(which)
+        raise LblPCA2DException(emsg)
     nights = night_of(bjd, longitude)
     _, rank = np.unique(nights, return_inverse=True)
-    return (rank % 2) == (0 if which == "even" else 1)
+    return (rank % 2) == (0 if which == 'even' else 1)
 
 
-def night_derangement(nights, seed):
+def night_derangement(nights: np.ndarray, seed: Any) -> np.ndarray:
     """For each exposure, the index of an exposure from ANOTHER night.
 
     The distinct nights are permuted by Sattolo's algorithm, which returns
@@ -62,18 +68,22 @@ def night_derangement(nights, seed):
     nights = np.asarray(nights)
     unique = np.unique(nights)
     if unique.size < 2:
-        raise ValueError("a permutation between nights needs two nights")
+        emsg = 'a permutation between nights needs two nights'
+        raise LblPCA2DException(emsg)
     rng = np.random.default_rng(int(seed))
     order = list(range(unique.size))
-    for i in range(unique.size - 1, 0, -1):      # Sattolo: j < i, strictly
-        j = int(rng.integers(0, i))
-        order[i], order[j] = order[j], order[i]
+    # Sattolo's algorithm: swap each position with an earlier one, strictly
+    for pos in range(unique.size - 1, 0, -1):
+        earlier = int(rng.integers(0, pos))
+        order[pos], order[earlier] = order[earlier], order[pos]
     target = dict(zip(unique.tolist(), unique[order].tolist()))
-    members = {n: np.flatnonzero(nights == n) for n in unique.tolist()}
-    return np.array([int(rng.choice(members[target[n]])) for n in nights.tolist()])
+    members = {night: np.flatnonzero(nights == night)
+              for night in unique.tolist()}
+    return np.array([int(rng.choice(members[target[night]]))
+                     for night in nights.tolist()])
 
 
-def support_columns(trans, threshold):
+def support_columns(trans: np.ndarray, threshold: float) -> np.ndarray:
     """The columns where the atmosphere absorbs: transmission below
     `threshold` on at least one row of the cube.
 
@@ -83,11 +93,13 @@ def support_columns(trans, threshold):
     """
     trans = np.asarray(trans)
     if trans.ndim != 2:
-        raise ValueError("trans is (rows, columns), not %r" % (trans.shape,))
+        emsg = 'trans is (rows, columns), not {0!r}'.format(trans.shape)
+        raise LblPCA2DException(emsg)
     if not 0.0 < float(threshold) <= 1.0:
-        raise ValueError("a transmission threshold is in (0, 1], not %r"
-                         % (threshold,))
-    with np.errstate(invalid="ignore"):
+        emsg = ('a transmission threshold is in (0, 1], not '
+               '{0!r}'.format(threshold))
+        raise LblPCA2DException(emsg)
+    with np.errstate(invalid='ignore'):
         lowest = np.full(trans.shape[1], np.inf)
         # in blocks of rows: the cube is a memmap of several GB
         for start in range(0, trans.shape[0], 64):

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+from typing import Optional, Tuple
 
 #: Half, and not more. The other half is the operating system, the file cache
 #: the cube is read through, LBL if it is running beside this, and the window
@@ -19,7 +20,7 @@ import subprocess
 DEFAULT_FRACTION = 0.5
 
 
-def total_ram_bytes():
+def total_ram_bytes() -> Optional[int]:
     """The machine's physical memory, or None if it cannot be read.
 
     psutil where it is installed (every system, Windows included), and without
@@ -45,8 +46,8 @@ def total_ram_bytes():
     except (OSError, ValueError):
         pass
     try:
-        out = subprocess.run(["sysctl", "-n", "hw.memsize"], capture_output=True,
-                             text=True, timeout=5)
+        out = subprocess.run(["sysctl", "-n", "hw.memsize"],
+                             capture_output=True, text=True, timeout=5)
         if out.returncode == 0 and out.stdout.strip().isdigit():
             return int(out.stdout.strip())
     except (OSError, subprocess.SubprocessError):
@@ -61,7 +62,7 @@ def total_ram_bytes():
     return None
 
 
-def budget_bytes(fraction=DEFAULT_FRACTION):
+def budget_bytes(fraction: float = DEFAULT_FRACTION) -> Optional[int]:
     """What a run may use of this machine, or None if the memory is unknown."""
     total = total_ram_bytes()
     if not total:
@@ -69,7 +70,8 @@ def budget_bytes(fraction=DEFAULT_FRACTION):
     return int(total * float(fraction))
 
 
-def describe(fraction=DEFAULT_FRACTION):
+def describe(fraction: float = DEFAULT_FRACTION
+            ) -> Tuple[Optional[float], Optional[float]]:
     """(total GB, budget GB) or (None, None), for saying it in a log line."""
     total = total_ram_bytes()
     if not total:

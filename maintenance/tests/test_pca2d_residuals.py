@@ -19,6 +19,7 @@ from astropy import constants
 from astropy.io import fits
 from astropy.table import Table
 
+from lbl.core import base_classes
 from lbl.pca2d import outliers, reconstruct
 from lbl.pca2d import tfits as sptf
 from lbl.pca2d.grids import pixel_shift
@@ -93,7 +94,7 @@ def test_the_residual_is_the_same_block_by_block(tmp_path):
                                     dtype=np.float32, shape=whole.shape)
     outliers.residual_rows(cube, fit, out, block=400)
     assert np.allclose(np.asarray(out), whole, atol=1e-6, equal_nan=True)
-    with pytest.raises(ValueError):
+    with pytest.raises(base_classes.LblPCA2DException):
         outliers.residual_rows(cube, fit, np.empty((2, 3), np.float32))
 
 

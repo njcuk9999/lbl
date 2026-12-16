@@ -15,7 +15,8 @@ import os
 
 import numpy as np
 
-from lbl.recipes import lbl_pca2d, lbl_wrap
+from lbl.pca2d import passes
+from lbl.recipes import lbl_pca2d
 
 
 def _corrected(data_dir, name='STAR_pca2d'):
@@ -94,17 +95,17 @@ def test_lbl_s_velocities_settle_when_they_no_longer_move():
     # all moved by 30 m/s (the template's frame), each by 0.3 sigma
     after = {n: (v + 30.0 + rng.normal(0, 0.6), 2.0)
              for n, (v, _) in before.items()}
-    assert lbl_wrap._settled('STAR', before, after, 2)
+    assert passes.settled('STAR', before, after, 2)
     # a signal grown by 5 % (100 m/s, errors of 2 m/s): not settled
     grown = {n: (1.05 * v, 2.0) for n, (v, _) in before.items()}
-    assert not lbl_wrap._settled('STAR', before, grown, 2)
+    assert not passes.settled('STAR', before, grown, 2)
 
 
 def test_the_star_frame_is_lbl_s_velocities_less_their_median():
-    frame = lbl_wrap._star_frame({'a': (1000.0, 1.0), 'b': (1100.0, 1.0),
-                                  'c': (900.0, 1.0)})
+    frame = passes.star_frame({'a': (1000.0, 1.0), 'b': (1100.0, 1.0),
+                               'c': (900.0, 1.0)})
     assert frame == {'a': 0.0, 'b': 0.1, 'c': -0.1}
-    assert lbl_wrap._star_frame({'a': (1.0, 1.0)}) == {}
+    assert passes.star_frame({'a': (1.0, 1.0)}) == {}
 
 
 def test_the_star_frame_leaves_out_what_follows_the_berv():
@@ -116,7 +117,7 @@ def test_the_star_frame_leaves_out_what_follows_the_berv():
     orbit = 100.0 * np.sin(np.arange(30) * 0.7)
     found = {'f%d' % i: (2000.0 + o + 0.01 * b, 2.0, b)
              for i, (o, b) in enumerate(zip(orbit, berv))}
-    frame = lbl_wrap._star_frame(found)
+    frame = passes.star_frame(found)
     values = 1000.0 * np.array([frame['f%d' % i] for i in range(30)])
     assert abs(np.corrcoef(values, berv)[0, 1]) < 0.05
     assert np.corrcoef(values, orbit)[0, 1] > 0.99

@@ -1,7 +1,8 @@
 """Everything PCA2D keeps between runs, in one labelled place.
 
     <output.cache_directory>/          `cache/` by default
-        README.txt                     what this is, and that deleting it is safe
+        README.txt                     what this is, and that deleting
+                                       it is safe
         cube_<format>_<key>/           one registered cube per configuration
             grid.npy data.npy sigma.npy trans.npy meta.fits cube_config.yaml
             snippets/                  ln(flux) around each figure window
@@ -15,9 +16,13 @@ exactly that, saying what it removes and how much room that gives back.
 from __future__ import annotations
 
 import os
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from .logger import log
 from .progress import size
+
+if TYPE_CHECKING:
+    import numpy as np
 
 README = """\
 This is the PCA2D cache: intermediates lbl_pca2d rebuilds from the spectra
@@ -25,8 +30,9 @@ whenever they are missing. Nothing in it is a result.
 
     cube_<format>_<key>/      one registered cube per configuration that
                               defines one; <key> hashes that configuration
-        snippets/             ln(flux) around each figure window, so that
-                              drawing the figures does not reopen every spectrum
+        snippets/             ln(flux) around each figure window, so
+                              that drawing the figures does not reopen
+                              every spectrum
     telluric_<key>.npz        telluric optical depth per unit airmass
 
 Deleting any of it is safe. `lbl_pca2d --object NAME --clean-cache` does
@@ -34,20 +40,20 @@ it for you and lists what it removed; with --dry-run it only lists.
 """
 
 #: What this package writes here. Anything else in the folder is left alone.
-OURS = ("cube_", "telluric_")
+OURS = ('cube_', 'telluric_')
 
 
-def root(config: dict) -> str:
-    return config["output"]["cache_directory"]
+def root(config: Dict[str, Any]) -> str:
+    return config['output']['cache_directory']
 
 
-def ensure(config: dict) -> str:
+def ensure(config: Dict[str, Any]) -> str:
     """The cache directory, created with its README the first time."""
     directory = root(config)
     os.makedirs(directory, exist_ok=True)
-    readme = os.path.join(directory, "README.txt")
+    readme = os.path.join(directory, 'README.txt')
     if not os.path.exists(readme):
-        with open(readme, "w", encoding="utf-8") as handle:
+        with open(readme, 'w', encoding='utf-8') as handle:
             handle.write(README)
     return directory
 
@@ -64,16 +70,19 @@ def _bytes(path: str) -> int:
     return total
 
 
-def entries(config: dict) -> list:
+def entries(config: Dict[str, Any]) -> List[Tuple[str, int]]:
     """(path, bytes) of everything in the cache that this package wrote."""
     directory = root(config)
     if not os.path.isdir(directory):
         return []
-    return [(os.path.join(directory, name), _bytes(os.path.join(directory, name)))
-            for name in sorted(os.listdir(directory)) if name.startswith(OURS)]
+    return [(os.path.join(directory, name),
+             _bytes(os.path.join(directory, name)))
+            for name in sorted(os.listdir(directory))
+            if name.startswith(OURS)]
 
 
-def clean(config: dict, dry_run: bool = False) -> tuple:
+def clean(config: Dict[str, Any], dry_run: bool = False
+         ) -> Tuple[int, int]:
     """Remove what entries() lists and say so. Returns (count, bytes).
 
     Only names this package writes are touched, never the folder itself and
@@ -83,18 +92,22 @@ def clean(config: dict, dry_run: bool = False) -> tuple:
     found = entries(config)
     total = sum(n for _, n in found)
     if not found:
-        log("cache %s holds nothing of ours to remove" % root(config), "info")
+        msg = 'cache {0} holds nothing of ours to remove'
+        margs = [root(config)]
+        log(msg.format(*margs), 'info')
         return 0, 0
     for path, nbytes in found:
-        log("  %s %s (%s)" % ("would remove" if dry_run else "removing", path,
-                              size(nbytes)), "warn")
+        action = 'would remove' if dry_run else 'removing'
+        log('  {0} {1} ({2})'.format(action, path, size(nbytes)), 'warn')
         if dry_run:
             continue
         # read-only files too (lbl.core.io.remove_path)
         from lbl.core.io import remove_path
         remove_path(path)
-    log("%s %d cache entries, %s" % ("would free" if dry_run else "freed",
-                                     len(found), size(total)), "value")
+    action = 'would free' if dry_run else 'freed'
+    msg = '{0} {1} cache entries, {2}'
+    margs = [action, len(found), size(total)]
+    log(msg.format(*margs), 'value')
     return len(found), total
 
 
@@ -105,10 +118,12 @@ def clean(config: dict, dry_run: bool = False) -> tuple:
 # a file, and the cube's own key already pins the grid and the resampling.
 
 def snippet_path(cube_dir: str, a0: int, b0: int) -> str:
-    return os.path.join(cube_dir, "snippets", "cols_%07d_%07d.npz" % (a0, b0))
+    name = 'cols_{0:07d}_{1:07d}.npz'.format(a0, b0)
+    return os.path.join(cube_dir, 'snippets', name)
 
 
-def write_snippet(cube_dir: str, a0: int, b0: int, by_file: dict) -> str:
+def write_snippet(cube_dir: str, a0: int, b0: int,
+                  by_file: Dict[str, np.ndarray]) -> str:
     """{filename: (2, b0-a0)} to disk, atomically. Returns the path."""
     import numpy as np
 
@@ -117,13 +132,14 @@ def write_snippet(cube_dir: str, a0: int, b0: int, by_file: dict) -> str:
     names = sorted(by_file)
     values = (np.stack([by_file[k] for k in names]).astype(np.float32) if names
               else np.zeros((0, 2, b0 - a0), dtype=np.float32))
-    tmp = path[:-len(".npz")] + ".partial.npz"
+    tmp = path[:-len('.npz')] + '.partial.npz'
     np.savez(tmp, names=np.asarray(names), values=values, a0=a0, b0=b0)
     os.replace(tmp, path)
     return path
 
 
-def read_snippet(cube_dir: str, a0: int, b0: int):
+def read_snippet(cube_dir: str, a0: int, b0: int
+                 ) -> Optional[Dict[str, np.ndarray]]:
     """{filename: (2, b0-a0)} for this block, or None if there is none yet."""
     import numpy as np
 
@@ -131,7 +147,7 @@ def read_snippet(cube_dir: str, a0: int, b0: int):
     if not os.path.exists(path):
         return None
     with np.load(path, allow_pickle=False) as blob:
-        if int(blob["a0"]) != a0 or int(blob["b0"]) != b0:
+        if int(blob['a0']) != a0 or int(blob['b0']) != b0:
             return None
-        values = blob["values"]
-        return {str(name): values[i] for i, name in enumerate(blob["names"])}
+        values = blob['values']
+        return {str(name): values[i] for i, name in enumerate(blob['names'])}

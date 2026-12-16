@@ -90,7 +90,7 @@ def save(fig, key: str, title: str, step: str = '', obj: str = '') -> str:
     where = folder()
     os.makedirs(where, exist_ok=True)
     listed = read_index(where)
-    name = '%02d_%s.pdf' % (len(listed) + 1, _slug(key))
+    name = '{0:02d}_{1}.pdf'.format(len(listed) + 1, _slug(key))
     path = os.path.join(where, name)
     fig.savefig(path)
     try:

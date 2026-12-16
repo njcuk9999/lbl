@@ -67,6 +67,9 @@ emcee is not one of LBL's dependencies, and four parameters do not need it.
 
 from __future__ import annotations
 
+from typing import (Any, Callable, Dict, List, Optional, Sequence, Tuple,
+                    Union)
+
 import numpy as np
 from astropy import constants
 
@@ -79,7 +82,7 @@ JITTER_MIN, JITTER_MAX = 1e-3, 1e4
 AMP_MAX = 1e4
 #: bound on the DC level's drift, m/s per year
 SLOPE_MAX = 1e3
-NAMES = ("amp", "fwhm", "c", "jitter", "slope")
+NAMES = ('amp', 'fwhm', 'c', 'jitter', 'slope')
 #: exposures with |V_tot| < FWHM_MAX a fit needs: the bias dies away beyond
 #: that, and a star whose lines never come near the tellurics has no bias to
 #: measure, only an amplitude the prior bounds
@@ -88,14 +91,15 @@ MIN_NEAR = 12
 #: posterior of the width is the prior's, and a peak and a width quoted from
 #: it would describe the prior; an upper limit on the peak is what is said
 DETECTED = 3.0
-UNITS = ("(m/s)/(km/s)", "km/s", "m/s", "m/s")
-C_KMS = constants.c.to("km/s").value
+UNITS = ('(m/s)/(km/s)', 'km/s', 'm/s', 'm/s')
+C_KMS = constants.c.to('km/s').value
 #: |V_tot| below which the star's lines sit on the telluric lines, within
 #: about one resolution element: the exposures the report lists by date
 CLOSE_KMS = 4.0
 
 
-def total_velocity(vrad, berv):
+def total_velocity(vrad: Union[float, np.ndarray],
+                   berv: Union[float, np.ndarray]) -> np.ndarray:
     """V_tot in km/s, the star's velocity in the telluric frame.
 
     vrad / 1000 - BERV, `vrad` in m/s (LBL's) and `berv` in km/s, composed
@@ -108,39 +112,45 @@ def total_velocity(vrad, berv):
     return C_KMS * np.tanh(np.arctanh(vrad / C_KMS) - np.arctanh(berv / C_KMS))
 
 
-def sigma_of(fwhm):
+def sigma_of(fwhm: Union[float, np.ndarray]) -> np.ndarray:
     """The Gaussian's sigma for its FWHM."""
     return np.asarray(fwhm, float) * SIGMA_PER_FWHM
 
 
-def shape(berv, amp, sigma):
+def shape(berv: Union[float, np.ndarray], amp: Union[float, np.ndarray],
+         sigma: Union[float, np.ndarray]) -> np.ndarray:
     """The bias alone, without the offset: amp * B * exp(-B^2 / 2 sigma^2)."""
     berv = np.asarray(berv, float)
     return amp * berv * np.exp(-0.5 * (berv / sigma) ** 2)
 
 
-def peak(amp, sigma):
+def peak(amp: Union[float, np.ndarray],
+        sigma: Union[float, np.ndarray]) -> Union[float, np.ndarray]:
     """The bias at BERV = sigma, its largest."""
     return amp * sigma * np.exp(-0.5)
 
 
-def _columns(theta):
+def _columns(theta: np.ndarray
+             ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """(amp, fwhm, c, ln jitter, slope) of rows that may lack the slope."""
     theta = np.atleast_2d(theta)
     slope = theta[:, 4] if theta.shape[1] > 4 else np.zeros(theta.shape[0])
     return theta[:, 0], theta[:, 1], theta[:, 2], theta[:, 3], slope
 
 
-def dc_level(c, slope, tau):
+def dc_level(c: Union[float, np.ndarray], slope: Union[float, np.ndarray],
+            tau: Optional[np.ndarray]) -> np.ndarray:
     """The velocity with no bias: c, drifting by `slope` m/s per year over
     `tau`, the years from the campaign's middle (None: no drift)."""
     if tau is None:
         return np.asarray(c, float)[..., None]
-    return np.asarray(c, float)[..., None] \
-        + np.asarray(slope, float)[..., None] * np.asarray(tau, float)
+    return (np.asarray(c, float)[..., None]
+           + np.asarray(slope, float)[..., None] * np.asarray(tau, float))
 
 
-def log_likelihood(theta, berv, v, e, tau=None):
+def log_likelihood(theta: np.ndarray, berv: np.ndarray, v: np.ndarray,
+                   e: np.ndarray,
+                   tau: Optional[np.ndarray] = None) -> np.ndarray:
     """ln L of (amp, fwhm, c, ln jitter[, slope]), one row per walker, -inf
     outside the priors' bounds (the 2 pi left out). `tau`, years from the
     campaign's middle, lets the DC level drift; without it there is no
@@ -154,16 +164,16 @@ def log_likelihood(theta, berv, v, e, tau=None):
     if not inside.any():
         return out
     sigma = sigma_of(fwhm[inside])[:, None]
-    model = dc_level(c[inside], slope[inside], tau) \
-        + amp[inside][:, None] * berv[None, :] \
-        * np.exp(-0.5 * (berv[None, :] / sigma) ** 2)
+    model = (dc_level(c[inside], slope[inside], tau)
+           + amp[inside][:, None] * berv[None, :]
+           * np.exp(-0.5 * (berv[None, :] / sigma) ** 2))
     var = e[None, :] ** 2 + np.exp(2 * ljit[inside])[:, None]
     out[inside] = -0.5 * np.sum((v[None, :] - model) ** 2 / var + np.log(var),
                                 axis=1)
     return out
 
 
-def log_prior(theta):
+def log_prior(theta: np.ndarray) -> np.ndarray:
     """ln prior, up to a constant: Gaussian in the FWHM, flat in amp and c,
     log-uniform in the jitter (flat in its log, which is what is sampled)."""
     theta = np.atleast_2d(theta)
@@ -171,7 +181,9 @@ def log_prior(theta):
     return -0.5 * ((theta[:, 1] - mean) / width) ** 2
 
 
-def log_probability(theta, berv, v, e, tau=None):
+def log_probability(theta: np.ndarray, berv: np.ndarray, v: np.ndarray,
+                    e: np.ndarray,
+                    tau: Optional[np.ndarray] = None) -> np.ndarray:
     """ln posterior of (amp, fwhm, c, ln jitter[, slope]), one row per
     walker."""
     return log_likelihood(theta, berv, v, e, tau) + log_prior(theta)
@@ -180,14 +192,16 @@ def log_probability(theta, berv, v, e, tau=None):
 #: Kass and Raftery (1995, JASA 90, 773) on a Bayes factor, read on the BIC's
 #: scale, 2 ln B: below 2 not worth more than a mention, 2 to 6 positive, 6
 #: to 10 strong, above 10 very strong. Negative: the data prefer no bias
-BIC_WORDS = ((10.0, "very strong"), (6.0, "strong"), (2.0, "positive"),
-             (0.0, "not worth a mention"))
+BIC_WORDS = ((10.0, 'very strong'), (6.0, 'strong'), (2.0, 'positive'),
+             (0.0, 'not worth a mention'))
 
 
-def log_likelihood_null(v, e, tau=None):
+def log_likelihood_null(
+        v: np.ndarray, e: np.ndarray, tau: Optional[np.ndarray] = None
+) -> Callable[[np.ndarray], np.ndarray]:
     """ln L of (c, ln jitter[, slope]), no bias, one row per walker, as
     log_likelihood counts it (the 2 pi left out of both)."""
-    def lnl(theta):
+    def lnl(theta: np.ndarray) -> np.ndarray:
         theta = np.atleast_2d(theta)
         c, ljit = theta[:, 0], theta[:, 1]
         slope = theta[:, 2] if theta.shape[1] > 2 else np.zeros(c.size)
@@ -200,18 +214,22 @@ def log_likelihood_null(v, e, tau=None):
     return lnl
 
 
-def maximum(lnl, starts, bounds):
+def maximum(lnl: Callable[[Any], np.ndarray],
+            starts: Sequence[Any],
+            bounds: Sequence[Tuple[float, float]]
+            ) -> Tuple[float, Optional[np.ndarray]]:
     """The highest ln L from several starting points, and where it is."""
     from scipy.optimize import minimize
 
-    best = (-np.inf, None)
+    best: Tuple[float, Optional[np.ndarray]] = (-np.inf, None)
     for start in starts:
-        start = np.clip(np.asarray(start, float), [b[0] + 1e-9 for b in bounds],
+        start = np.clip(np.asarray(start, float),
+                        [b[0] + 1e-9 for b in bounds],
                         [b[1] - 1e-9 for b in bounds])
         found = minimize(lambda x: -float(lnl(x)[0]), start,
-                         method="Nelder-Mead", bounds=bounds,
-                         options={"xatol": 1e-6, "fatol": 1e-6,
-                                  "maxiter": 4000, "maxfev": 8000})
+                         method='Nelder-Mead', bounds=bounds,
+                         options={'xatol': 1e-6, 'fatol': 1e-6,
+                                  'maxiter': 4000, 'maxfev': 8000})
         for x in (found.x, start):
             value = float(lnl(x)[0])
             if value > best[0]:
@@ -219,7 +237,10 @@ def maximum(lnl, starts, bounds):
     return best
 
 
-def delta_bic(berv, v, e, chain_samples=None, chain_lp=None, tau=None):
+def delta_bic(berv: np.ndarray, v: np.ndarray, e: np.ndarray,
+              chain_samples: Optional[np.ndarray] = None,
+              chain_lp: Optional[np.ndarray] = None,
+              tau: Optional[np.ndarray] = None) -> Tuple[float, float, float]:
     """(Delta BIC, ln L with the bias, ln L without), Delta BIC being
     BIC(no bias) - BIC(bias): positive when the data prefer the bias.
 
@@ -265,17 +286,19 @@ def delta_bic(berv, v, e, chain_samples=None, chain_lp=None, tau=None):
     return float(value), float(bias), float(null)
 
 
-def bic_words(value, what="bias"):
+def bic_words(value: float, what: str = 'bias') -> str:
     """What a Delta BIC says, on Kass and Raftery's scale; `what` is the
     model it is the evidence for, named when the data prefer none."""
     if not np.isfinite(value):
-        return "n/a"
+        return 'n/a'
     if value < 0:
-        return "no %s preferred" % what
+        return 'no {0} preferred'.format(what)
     return next(word for floor, word in BIC_WORDS if value >= floor)
 
 
-def stretch(log_prob, start, steps, rng, a=2.0):
+def stretch(log_prob: Callable[[np.ndarray], np.ndarray],
+            start: np.ndarray, steps: int, rng: np.random.Generator,
+            a: float = 2.0) -> Tuple[np.ndarray, float]:
     """Goodman and Weare's stretch move. Returns (chain, acceptance).
 
     `start` is (walkers, ndim) with an even number of walkers; `log_prob`
@@ -295,8 +318,8 @@ def stretch(log_prob, start, steps, rng, a=2.0):
             partners = pos[fixed[rng.integers(0, fixed.size, moving.size)]]
             proposal = partners + z[:, None] * (pos[moving] - partners)
             lp_new = log_prob(proposal)
-            keep = np.log(rng.random(moving.size)) < \
-                (ndim - 1) * np.log(z) + lp_new - lp[moving]
+            keep = (np.log(rng.random(moving.size))
+                   < (ndim - 1) * np.log(z) + lp_new - lp[moving])
             pos[moving[keep]] = proposal[keep]
             lp[moving[keep]] = lp_new[keep]
             accepted += int(keep.sum())
@@ -304,7 +327,8 @@ def stretch(log_prob, start, steps, rng, a=2.0):
     return chain, accepted / float(steps * walkers)
 
 
-def starting_line(v, e, tau=None):
+def starting_line(v: np.ndarray, e: np.ndarray,
+                  tau: Optional[np.ndarray] = None) -> List[float]:
     """[c] or [c, slope]: the DC level, weighted, and its drift."""
     excess = max(float(np.var(v - np.median(v)) - np.median(e) ** 2), 1.0)
     w = 1.0 / (e ** 2 + excess)
@@ -317,7 +341,8 @@ def starting_line(v, e, tau=None):
             float(np.clip(coef[1], -0.5 * SLOPE_MAX, 0.5 * SLOPE_MAX))]
 
 
-def starting_point(berv, v, e, tau=None):
+def starting_point(berv: np.ndarray, v: np.ndarray, e: np.ndarray,
+                   tau: Optional[np.ndarray] = None) -> np.ndarray:
     """The best (amp, fwhm, c, ln jitter[, slope]) on a grid of FWHM.
 
     For each width the model is linear in (c, amp[, slope]), so it is solved
@@ -347,7 +372,10 @@ def starting_point(berv, v, e, tau=None):
     return np.array(out)
 
 
-def fit(berv, v, e, t=None, walkers=32, steps=2500, burn=1000, seed=0):
+def fit(berv: np.ndarray, v: np.ndarray, e: np.ndarray,
+        t: Optional[np.ndarray] = None, walkers: int = 32,
+        steps: int = 2500, burn: int = 1000,
+        seed: int = 0) -> Optional[Dict[str, Any]]:
     """Posterior of the BERV bias of one velocity series.
 
     `t`, the times in days, lets the DC level drift linearly over the
@@ -403,55 +431,60 @@ def fit(berv, v, e, t=None, walkers=32, steps=2500, burn=1000, seed=0):
                                np.exp(flat[:, 3]),
                                flat[:, 4] if ndim == 5
                                else np.zeros(flat.shape[0])])
-    out = {"samples": samples, "acceptance": acceptance, "n": int(ok.sum()),
-           "delta_bic": dbic, "lnl_bias": lnl_bias, "lnl_null": lnl_null,
-           "t_mid": t_mid, "drift": tau is not None}
+    out: Dict[str, Any] = {
+        'samples': samples, 'acceptance': acceptance, 'n': int(ok.sum()),
+        'delta_bic': dbic, 'lnl_bias': lnl_bias, 'lnl_null': lnl_null,
+        't_mid': t_mid, 'drift': tau is not None}
     for i, name in enumerate(NAMES):
         out[name] = np.percentile(samples[:, i], [50, 16, 84])
     peaks = peak(samples[:, 0], sigma_of(samples[:, 1]))
-    out["peak"] = np.percentile(peaks, [50, 16, 84])
-    out["peak_sigma"] = float(np.std(peaks))
+    out['peak'] = np.percentile(peaks, [50, 16, 84])
+    out['peak_sigma'] = float(np.std(peaks))
     # how many standard deviations the peak is from no bias at all
-    out["significance"] = (float(abs(np.median(peaks)) / np.std(peaks))
+    out['significance'] = (float(abs(np.median(peaks)) / np.std(peaks))
                            if np.std(peaks) > 0 else 0.0)
-    out["amp_fwhm_r"] = float(np.corrcoef(samples[:, 0],
+    out['amp_fwhm_r'] = float(np.corrcoef(samples[:, 0],
                                           samples[:, 1])[0, 1])
     if ndim == 5:
-        out["amp_slope_r"] = float(np.corrcoef(samples[:, 0],
+        out['amp_slope_r'] = float(np.corrcoef(samples[:, 0],
                                                samples[:, 4])[0, 1])
-        out["fwhm_slope_r"] = float(np.corrcoef(samples[:, 1],
+        out['fwhm_slope_r'] = float(np.corrcoef(samples[:, 1],
                                                 samples[:, 4])[0, 1])
     else:
-        out["amp_slope_r"] = out["fwhm_slope_r"] = np.nan
-    out["p_positive"] = float(np.mean(samples[:, 0] > 0))
+        out['amp_slope_r'] = out['fwhm_slope_r'] = np.nan
+    out['p_positive'] = float(np.mean(samples[:, 0] > 0))
     # what can be said when nothing is seen: the bias is below this
-    out["upper"] = float(np.percentile(np.abs(peaks), 95))
-    out["detected"] = out["significance"] >= DETECTED
+    out['upper'] = float(np.percentile(np.abs(peaks), 95))
+    out['detected'] = out['significance'] >= DETECTED
     return out
 
 
-def envelope(result, grid, draws=400, seed=1):
+def envelope(result: Dict[str, Any], grid: np.ndarray, draws: int = 400,
+            seed: int = 1) -> np.ndarray:
     """(16th, 50th, 84th) percentiles of the bias curve over `grid`."""
     rng = np.random.default_rng(seed)
-    samples = result["samples"]
+    samples = result['samples']
     pick = samples[rng.integers(0, samples.shape[0], draws)]
-    curves = pick[:, 0][:, None] * grid[None, :] \
-        * np.exp(-0.5 * (grid[None, :] / sigma_of(pick[:, 1])[:, None]) ** 2)
+    curves = (pick[:, 0][:, None] * grid[None, :]
+           * np.exp(-0.5 * (grid[None, :]
+                            / sigma_of(pick[:, 1])[:, None]) ** 2))
     return np.percentile(curves, [16, 50, 84], axis=0)
 
 
-def summary(result):
+def summary(result: Optional[Dict[str, Any]]) -> str:
     """'peak -70.6 +9.6/-10.0 m/s, FWHM 5.2 km/s (7.1 sigma, \u0394BIC +40.2)',
     or the limit."""
     if result is None:
-        return "not fitted"
-    bic = ""
-    if np.isfinite(result.get("delta_bic", np.nan)):
-        bic = ", \u0394BIC %+.1f" % result["delta_bic"]
-    if not result["detected"]:
-        return ("none detected (%.1f sigma%s): |peak| < %.1f m/s at 95%%"
-                % (result["significance"], bic, result["upper"]))
-    p, lo, hi = result["peak"]
-    return ("peak %.1f +%.1f/-%.1f m/s, FWHM %.1f km/s (%.1f sigma%s)"
-            % (p, hi - p, p - lo, result["fwhm"][0], result["significance"],
-               bic))
+        return 'not fitted'
+    bic = ''
+    if np.isfinite(result.get('delta_bic', np.nan)):
+        bic = ', \u0394BIC {0:+.1f}'.format(result['delta_bic'])
+    if not result['detected']:
+        return ('none detected ({0:.1f} sigma{1}): |peak| < {2:.1f} m/s'
+                ' at 95%'.format(result['significance'], bic,
+                                 result['upper']))
+    p, lo, hi = result['peak']
+    return ('peak {0:.1f} +{1:.1f}/-{2:.1f} m/s, FWHM {3:.1f} km/s'
+            ' ({4:.1f} sigma{5})'.format(p, hi - p, p - lo,
+                                         result['fwhm'][0],
+                                         result['significance'], bic))

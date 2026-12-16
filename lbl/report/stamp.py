@@ -20,6 +20,7 @@ import functools
 import io
 import os
 import re
+from typing import Any, Match
 
 # =============================================================================
 # Define variables
@@ -201,7 +202,7 @@ def stamp_tex(text: str, folder: str) -> str:
     """
     made = dict()
 
-    def swap(found):
+    def swap(found: Match[str]) -> str:
         name = found.group(2).strip()
         if not name.lower().endswith('.pdf') or \
                 os.path.basename(name) in (SIGN_NAME,) or \
@@ -227,5 +228,5 @@ def stamp_tex(text: str, folder: str) -> str:
 def explanation(sign_path: str = SIGN_NAME) -> str:
     """The reports' paragraph on the sign, the sign above it, at the size a
     figure carries it"""
-    return ('\\begin{center}\\includegraphics[height=%.1fpt]{%s}'
-            '\\end{center}\n%s' % (HEIGHT, sign_path, EXPLANATION))
+    return ('\\begin{{center}}\\includegraphics[height={0:.1f}pt]{{{1}}}'
+            '\\end{{center}}\n{2}'.format(HEIGHT, sign_path, EXPLANATION))

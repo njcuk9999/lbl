@@ -1,9 +1,11 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """
-# CODE NAME HERE
-
-# CODE DESCRIPTION HERE
+E2DS to S1D: the per-order orders of an echelle spectrum (E2DS) combined
+into one spectrum on a single wave grid (S1D), each order's contribution
+smoothly faded out at its edges so the S1D has no discontinuity from one
+order to the next (taken from APERO, with LBL's own parity and domain
+additions, lbl.recipes.lbl_template's per-iteration template build)
 
 Created on 2021-11-01
 
@@ -18,21 +20,16 @@ from lbl.core import base
 from lbl.core import base_classes
 from lbl.core import io
 from lbl.core import math as mp
-from lbl.instruments import select
 
 # =============================================================================
 # Define variables
 # =============================================================================
-__NAME__ = 'lbl_template.py'
-__STRNAME__ = 'LBL Template'
+__NAME__ = 'science.s1d.py'
 __version__ = base.__version__
 __date__ = base.__date__
 __authors__ = base.__authors__
 # get classes
-InstrumentsList = select.InstrumentsList
-InstrumentsType = select.InstrumentsType
 ParamDict = base_classes.ParamDict
-LblException = base_classes.LblException
 log = io.log
 
 

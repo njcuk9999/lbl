@@ -45,6 +45,8 @@ solved together, a block of frequencies at a time, with batched Cholesky
 factorisations: the same algebra as one at a time. On 200 epochs and 20 000
 frequencies the whole grid takes about a second.
 """
+from typing import Any, Dict, List, Optional, Tuple
+
 import numpy as np
 
 from lbl.report.stats import MAD_TO_SIGMA, robust_sigma
@@ -59,7 +61,9 @@ OUTLIER_WIDTH = 5.0
 OUTLIER_PRIOR = 0.05
 
 
-def frequency_grid(time, pmin=1.1, pmax=None, oversample=10):
+def frequency_grid(time: np.ndarray, pmin: float = 1.1,
+                   pmax: Optional[float] = None,
+                   oversample: int = 10) -> np.ndarray:
     """A frequency grid that resolves the series it is made for.
 
     The spacing is 1/(oversample * T), the usual rule: finer than that and
@@ -76,7 +80,7 @@ def frequency_grid(time, pmin=1.1, pmax=None, oversample=10):
     return np.arange(1.0 / pmax, 1.0 / pmin, step)
 
 
-def _design(time, freq, trend=1):
+def _design(time: np.ndarray, freq: float, trend: int = 1) -> np.ndarray:
     """The model at one frequency: a sine, a cosine, and a polynomial."""
     centred = time - np.mean(time)
     columns = [np.cos(2 * np.pi * freq * centred),
@@ -86,7 +90,8 @@ def _design(time, freq, trend=1):
     return np.vstack(columns).T
 
 
-def _log_evidence(design, value, weight, tau, nsignal=2):
+def _log_evidence(design: np.ndarray, value: np.ndarray, weight: np.ndarray,
+                  tau: float, nsignal: int = 2) -> float:
     """log of the marginal likelihood, the linear parameters integrated out.
 
     `nsignal` is how many of the leading columns carry the prior width tau;
@@ -113,7 +118,9 @@ def _log_evidence(design, value, weight, tau, nsignal=2):
 BLOCK = 2048
 
 
-def _evidence_grid(time, value, weight, freq, taus, trend=1):
+def _evidence_grid(time: np.ndarray, value: np.ndarray, weight: np.ndarray,
+                   freq: np.ndarray, taus: np.ndarray,
+                   trend: int = 1) -> np.ndarray:
     """log of the marginal likelihood at every frequency, averaged over the
     prior ladder `taus`: what _log_evidence gives one frequency and one tau
     at a time, for all of them together.
@@ -183,7 +190,10 @@ def _evidence_grid(time, value, weight, freq, taus, trend=1):
     return out
 
 
-def _noise(resid, err, outlier_aware, extra=None, fitted=0):
+def _noise(
+        resid: np.ndarray, err: np.ndarray, outlier_aware: bool,
+        extra: Optional[np.ndarray] = None, fitted: int = 0
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """The noise model of fits, from their residuals (one fit per row of
     `resid`): (weights, log normalisation, outlier probabilities).
 
@@ -243,7 +253,10 @@ def _noise(resid, err, outlier_aware, extra=None, fitted=0):
     return weight, norm, prob
 
 
-def _systems(cos, sin, poly, value, weight):
+def _systems(
+        cos: Optional[np.ndarray], sin: Optional[np.ndarray],
+        poly: np.ndarray, value: np.ndarray, weight: np.ndarray
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """The normal matrices and right-hand sides of [cos, sin, trend], one per
     row of `weight` (and of cos and sin, None for the trend alone), with
     chi0 = sum weight value^2 of each."""
@@ -270,7 +283,9 @@ def _systems(cos, sin, poly, value, weight):
     return normal, target, chi0
 
 
-def _residuals(cos, sin, poly, value, err):
+def _residuals(cos: Optional[np.ndarray], sin: Optional[np.ndarray],
+               poly: np.ndarray, value: np.ndarray,
+               err: np.ndarray) -> np.ndarray:
     """The residuals of the least-squares fit of [cos, sin, trend] (of the
     trend alone when cos is None) at the error bars, one row per frequency."""
     base = np.broadcast_to(1.0 / err ** 2, (1 if cos is None else cos.shape[0],
@@ -287,8 +302,12 @@ def _residuals(cos, sin, poly, value, err):
     return value[None, :] - model
 
 
-def _profiled(time, value, err, freq, taus, trend=1, outlier_aware=False,
-              extra=None):
+def _profiled(
+        time: np.ndarray, value: np.ndarray, err: np.ndarray,
+        freq: np.ndarray, taus: np.ndarray, trend: int = 1,
+        outlier_aware: bool = False,
+        extra: Optional[np.ndarray] = None
+) -> Tuple[np.ndarray, float]:
     """(log evidence at every frequency, log evidence of the null): each
     model with the noise of its own residuals (_noise), the evidence
     averaged over the prior ladder `taus` as in _evidence_grid."""
@@ -330,7 +349,8 @@ def _profiled(time, value, err, freq, taus, trend=1, outlier_aware=False,
     return out, null
 
 
-def memberships(time, value, err, frequency, trend=1):
+def memberships(time: np.ndarray, value: np.ndarray, err: np.ndarray,
+               frequency: float, trend: int = 1) -> np.ndarray:
     """Each point's probability of being an outlier against the best fit of
     a sinusoid at `frequency` (with the trend), read off its residual as
     the outlier-aware FIP reads it there."""
@@ -341,8 +361,12 @@ def memberships(time, value, err, frequency, trend=1):
     return _noise(resid, err, True, fitted=2 + poly.shape[1])[2][0]
 
 
-def fip(time, value, err, freq=None, trend=1, prior_signal=0.5,
-        jitter=None, weights=None, outlier_aware=False):
+def fip(
+        time: np.ndarray, value: np.ndarray, err: np.ndarray,
+        freq: Optional[np.ndarray] = None, trend: int = 1,
+        prior_signal: float = 0.5, jitter: Optional[float] = None,
+        weights: Optional[np.ndarray] = None, outlier_aware: bool = False
+) -> Tuple[np.ndarray, np.ndarray]:
     """The gaussian FIP over a grid of periods.
 
     Returns (freq, fip). Without `jitter`, the noise of each model is
@@ -395,8 +419,9 @@ def fip(time, value, err, freq=None, trend=1, prior_signal=0.5,
     return freq, 1.0 - odds
 
 
-def outlier_probability(value, err, jitter=0.0, width=OUTLIER_WIDTH,
-                        prior=OUTLIER_PRIOR):
+def outlier_probability(value: np.ndarray, err: np.ndarray,
+                        jitter: float = 0.0, width: float = OUTLIER_WIDTH,
+                        prior: float = OUTLIER_PRIOR) -> np.ndarray:
     """P(this point belongs to the wide population), point by point."""
     value = np.asarray(value, dtype=float)
     err = np.asarray(err, dtype=float)
@@ -413,7 +438,10 @@ def outlier_probability(value, err, jitter=0.0, width=OUTLIER_WIDTH,
     return np.clip(np.where(np.isfinite(out), out, 0.0), 0.0, 1.0)
 
 
-def oafip(time, value, err, freq=None, trend=1, rounds=5):
+def oafip(
+        time: np.ndarray, value: np.ndarray, err: np.ndarray,
+        freq: Optional[np.ndarray] = None, trend: int = 1, rounds: int = 5
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """The outlier-aware FIP. Returns (freq, fip, outlier probability).
 
     Each point counts for its probability of being a normal point, read at
@@ -445,8 +473,11 @@ def oafip(time, value, err, freq=None, trend=1, rounds=5):
 ALIAS_PERIODS = ((0.99727, '1 d'), (365.25, '1 yr'))
 
 
-def alias_aware(time, value, err, freq=None, trend=1, prior_signal=0.5,
-                outlier_aware=True):
+def alias_aware(
+        time: np.ndarray, value: np.ndarray, err: np.ndarray,
+        freq: Optional[np.ndarray] = None, trend: int = 1,
+        prior_signal: float = 0.5,
+        outlier_aware: bool = True) -> Dict[str, Any]:
     """The FIP of Hara et al. (2022, A&A 663, A14,
     https://doi.org/10.1051/0004-6361/202140543): over intervals one
     resolution element wide (1/T), the probability that NO signal has its
@@ -505,7 +536,8 @@ def alias_aware(time, value, err, freq=None, trend=1, prior_signal=0.5,
                 best_fip=float(out[best]))
 
 
-def alias_periods(period, low=None, high=None):
+def alias_periods(period: float, low: Optional[float] = None,
+                  high: Optional[float] = None) -> List[Tuple[float, str]]:
     """The aliases of a period with the day and the year: [(period, name)],
     those within [low, high] when given."""
     out = []

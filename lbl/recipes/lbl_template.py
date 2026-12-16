@@ -26,10 +26,10 @@ from lbl.core import math as mp
 from lbl.core import vetted
 from lbl.instruments import select
 from lbl.resources import lbl_misc
-from lbl.science import apero
 from lbl.science import general
 from lbl.science import planets
 from lbl.science import plot
+from lbl.science import s1d
 from lbl.science import template_scatter
 
 # =============================================================================
@@ -213,7 +213,8 @@ def __main__(inst: InstrumentsType, **kwargs):
         # only if we have more than one templates to loop around
         if len(objnames) > 1:
             log.info('*'*50)
-            lmsg = 'Running template for {0} object: {1}'.format(objkind, objname)
+            lmsg = 'Running template for {0} object: {1}'.format(
+                objkind, objname)
             log.info(lmsg)
             log.info('*' * 50)
         # run the full template code
@@ -346,8 +347,8 @@ def _bervbin_template(inst, science_files, blaze, calib_dir, wavegrid,
             sci_image[sci_image == 0] = np.nan
             # compute s1d from e2ds (all orders, odd orders, even orders)
             if ite == 0:
-                s1d_all = apero.e2ds_to_s1d(inst.params, sci_wave, sci_image,
-                                            blazeimage, wavegrid, parity=True)
+                s1d_all = s1d.e2ds_to_s1d(inst.params, sci_wave, sci_image,
+                                          blazeimage, wavegrid, parity=True)
             # if this is not the first iteration we recompute the wave grid
             #   given what we know from the previous loop
             if ite != 0:
@@ -365,11 +366,11 @@ def _bervbin_template(inst, science_files, blaze, calib_dir, wavegrid,
                 # s1d from e2ds, only needed in rms_domain (orders that do
                 #   not reach it are skipped)
                 rms_index = np.where(rms_domain)[0]
-                s1d_flux, _ = apero.e2ds_to_s1d(inst.params, sci_wave,
-                                                sci_image, blazeimage,
-                                                wavegrid,
-                                                domain=(rms_index[0],
-                                                        rms_index[-1] + 1))
+                s1d_flux, _ = s1d.e2ds_to_s1d(inst.params, sci_wave,
+                                              sci_image, blazeimage,
+                                              wavegrid,
+                                              domain=(rms_index[0],
+                                                      rms_index[-1] + 1))
                 # domain that is at the center of the detector
                 s1d_flux_tmp = s1d_flux[rms_domain]
                 # we remove the low frequency content
@@ -397,7 +398,8 @@ def _bervbin_template(inst, science_files, blaze, calib_dir, wavegrid,
                     imin = len(sig) - 2
                 # -------------------------------------------------------------
                 # fit the dv to get the approximate RV shift
-                fit = np.polyfit(dv[imin - 1:imin + 2], sig[imin - 1:imin + 2], 2)
+                fit = np.polyfit(dv[imin - 1:imin + 2],
+                                 sig[imin - 1:imin + 2], 2)
                 drv0[it] = -fit[1] / (2 * fit[0]) * grid_step_magic
 
                 # subtract off this rv shift from our rv
@@ -409,8 +411,8 @@ def _bervbin_template(inst, science_files, blaze, calib_dir, wavegrid,
 
                 # compute s1d from e2ds (all, odd and even orders)
                 # with an updated wavelength grid
-                s1d_all = apero.e2ds_to_s1d(inst.params, sci_wave, sci_image,
-                                            blazeimage, wavegrid, parity=True)
+                s1d_all = s1d.e2ds_to_s1d(inst.params, sci_wave, sci_image,
+                                          blazeimage, wavegrid, parity=True)
 
             # odd and even orders see the updated wavelength grid if we are
             #   not at ite ==0
@@ -432,9 +434,9 @@ def _bervbin_template(inst, science_files, blaze, calib_dir, wavegrid,
                        even_norm_cube[:, ibin[it]], s1d_flux_even,
                        s1d_weight_even, level)
 
-        # -------------------------------------------------------------------------
+        # ---------------------------------------------------------------------
         # Step 6. Creation of the template
-        # -------------------------------------------------------------------------
+        # ---------------------------------------------------------------------
         # get bad weight threshold from params
         min_weight = inst.params['TEMPLATE_WEIGHT_MIN']
         cubes = ((flux_cube, weight_cube, norm_cube),
@@ -466,7 +468,7 @@ def _bervbin_template(inst, science_files, blaze, calib_dir, wavegrid,
 
         # copy
         flux_cube0 = np.array(flux_cube)
-        # -------------------------------------------------------------------------
+        # ---------------------------------------------------------------------
         # applying low pass filter
         log.general('\tApplying low pass filter to cube')
         # deal with science
@@ -560,7 +562,8 @@ def _bervbin_template(inst, science_files, blaze, calib_dir, wavegrid,
         log.general('\t- computation on odd cube')
         p16_odd, p50_odd, p84_odd = _nanpercentile_rows(odd_cube, [16, 50, 84])
         log.general('\t- computation on even cube')
-        p16_even, p50_even, p84_even = _nanpercentile_rows(even_cube, [16, 50, 84])
+        p16_even, p50_even, p84_even = _nanpercentile_rows(
+            even_cube, [16, 50, 84])
         # calculate the rms of each wavelength element
         rms = (p84 - p16) / 2
         # same for left and right
@@ -636,8 +639,9 @@ def run_template(inst, objname: str, objkind: str):
     if template_method == 'SCATTER':
         template_method = 'BSD'
     if template_method not in ('BSD', 'BERVBIN'):
-        raise LblException('TEMPLATE_METHOD must be BSD or BERVBIN, '
-                           'not {0}'.format(template_method))
+        emsg = 'TEMPLATE_METHOD must be BSD or BERVBIN, not {0}'
+        eargs = [template_method]
+        raise LblException(emsg.format(*eargs))
     if template_method == 'BSD' and inst.params['DATA_TYPE'] != 'SCIENCE':
         template_method = 'BERVBIN'
     # a BSD template is not one made from the same files by BERVBIN (the
@@ -649,8 +653,8 @@ def run_template(inst, objname: str, objkind: str):
     else:
         inputs_token = provenance.token(science_files)
     exists = os.path.exists(template_file)
-    if exists and provenance.recorded(template_file) is None and \
-            not provenance.older_than(template_file, science_files):
+    if (exists and provenance.recorded(template_file) is None
+            and not provenance.older_than(template_file, science_files)):
         provenance.record(template_file, inputs_token, len(science_files))
     current = provenance.is_current(template_file, inputs_token)
     if exists and current and not inst.params['OVERWRITE']:
@@ -661,7 +665,8 @@ def run_template(inst, objname: str, objkind: str):
         # return here
         return locals()
     elif exists and inst.params['OVERWRITE']:
-        log.general(f'--overwrite=True. Recalculating template {template_file}')
+        log.general(
+            f'--overwrite=True. Recalculating template {template_file}')
     elif exists:
         log.general(f'Template {template_file} was made from other spectra '
                     f'than the {len(science_files)} there now. Calculating '
@@ -780,9 +785,10 @@ def run_template(inst, objname: str, objkind: str):
                  '(SMALL_RV_SHIFT = False iterates on the velocities)')
     # the passes: one when the velocities are taken as known (the orbits,
     #   SMALL_RV_SHIFT True) or constant, more otherwise (BSD:
-    #   TEMPLATE_RV_MAX_PASSES, from the velocity box; BERVBIN: 5). KNOWN ORBITS
-    #   AND SMALL_RV_SHIFT False: the template starts from the orbits and
-    #   iterates on top of them, since the planets were in the spectra to
+    #   TEMPLATE_RV_MAX_PASSES, from the velocity box; BERVBIN: 5). KNOWN
+    #   ORBITS AND SMALL_RV_SHIFT False: the template starts from the
+    #   orbits and iterates on top of them, since the planets were in the
+    #   spectra to
     #   start with: the velocities measured (VSYS) are then the star's whole
     #   velocity, the orbits included, and PCA2D's star frame follows them
     #   (lbl_pca2d.object_velocities, RVITER in the header)
@@ -826,8 +832,8 @@ def run_template(inst, objname: str, objkind: str):
             flux_p[low_snr] = np.nan
             rms_p[low_snr] = np.nan
             for deriv in range(4):
-                savgol_fluxes['{0}_savgol_d{1}'.format(key, deriv)][low_snr] = \
-                    np.nan
+                col = '{0}_savgol_d{1}'.format(key, deriv)
+                savgol_fluxes[col][low_snr] = np.nan
         sci_table['VSYS'] = rv0
         if planets_used is not None:
             sci_table['VKEP'] = np.array(planets_used['velocity'])

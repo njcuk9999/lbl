@@ -48,7 +48,8 @@ three and nine independent measurements, not seventeen.
 
     window_variance     V(w) from the measured rho
     noise_correlation   rho_k of the residual, from the cube and the fit
-    excursions          the mask of every window whose Z is beyond the threshold
+    excursions          the mask of every window whose Z is beyond the
+                       threshold
 
 ONE COLUMN, ACROSS THE EXPOSURES. The same z also says, column by column in
 the OBSERVER's frame, how the exposures agree there. A column where too many
@@ -57,7 +58,8 @@ is a column the model cannot describe in any exposure: a detector defect, a
 telluric line the correction does not reach, a sky residual that stands still.
 It goes for every exposure rather than for the few that happened to be caught.
 
-    frac    the fraction of exposures flagged in that column, > correct.column_frac
+    frac    the fraction of exposures flagged in that column,
+           > correct.column_frac
     chi2    the reduced chi2 of the SURVIVORS, > correct.column_chi2
 
 Both, not either. What each threshold means, simulated rather than assumed
@@ -76,9 +78,12 @@ import math
 import os
 import time
 import warnings
+from typing import Any, Dict, Generator, List, Optional, Sequence, Tuple
 
 import numpy as np
 from astropy import constants
+
+from lbl.core.base_classes import LblPCA2DException
 
 from .grids import pixel_shift
 from .logger import log
@@ -86,10 +91,10 @@ from .progress import bar, human
 from lbl.core.math import mad_to_sigma
 
 #: the light speed the resolution element is measured with, km/s
-C_KMS = constants.c.to("km/s").value
+C_KMS = constants.c.to('km/s').value
 
 
-def expected_chi2(nsig):
+def expected_chi2(nsig: float) -> float:
     """E[z^2] of what survives a clip at `nsig`, for unit Gaussian noise.
 
     The number the column test's threshold is measured against: clipping
@@ -102,7 +107,8 @@ def expected_chi2(nsig):
     return (inside - 2.0 * a * phi) / inside
 
 
-def element_samples(resolution, dv, elements=1.0):
+def element_samples(resolution: float, dv: float,
+                    elements: float = 1.0) -> int:
     """How many grid samples `elements` resolution elements cover.
 
     One element is c/R km/s wide, 4.28 for R = 70000, and the grid step is
@@ -112,7 +118,7 @@ def element_samples(resolution, dv, elements=1.0):
                             / float(dv))))
 
 
-def window_variance(width, rho):
+def window_variance(width: int, rho: Sequence[float]) -> float:
     """The variance of the sum of `width` consecutive samples of unit variance
     whose autocorrelation is `rho` (rho[0] is lag 1).
 
@@ -128,7 +134,8 @@ def window_variance(width, rho):
     return max(v, 1e-6)
 
 
-def coherent_bias(mean, count, width, rho, min_rows=10):
+def coherent_bias(mean: np.ndarray, count: np.ndarray, width: int,
+                  rho: Sequence[float], min_rows: int = 10) -> np.ndarray:
     """(the Z of the MEAN residual over the exposures, column by column and
     over `width`).
 
@@ -181,8 +188,11 @@ def coherent_bias(mean, count, width, rho, min_rows=10):
     return out
 
 
-def excess_rms(chi2, count, width, length, min_rows=10):
-    """(the windowed chi2 of each column, the significance of its excess over 1).
+def excess_rms(chi2: np.ndarray, count: np.ndarray, width: int,
+               length: float,
+               min_rows: int = 10) -> Tuple[np.ndarray, np.ndarray]:
+    """(the windowed chi2 of each column, the significance of its
+    excess over 1).
 
     A leftover anchored in the observer's frame need not have one sign, but it
     always has SCATTER the noise does not account for: chi2(j), the mean of
@@ -226,7 +236,8 @@ def excess_rms(chi2, count, width, length, min_rows=10):
     return windowed, excess
 
 
-def autocorrelation(z, lags, clip_at=5.0):
+def autocorrelation(z: np.ndarray, lags: int,
+                    clip_at: float = 5.0) -> List[float]:
     """rho_1..rho_lags of rows of z, ignoring NaN and anything beyond clip_at.
 
     Measured on the residual itself, because what correlates neighbouring
@@ -256,8 +267,10 @@ def autocorrelation(z, lags, clip_at=5.0):
     return out
 
 
-def excursions(z, widths, rho, nsig):
-    """The mask of every sample inside a window whose aggregate Z is beyond nsig.
+def excursions(z: np.ndarray, widths: Sequence[int], rho: Sequence[float],
+               nsig: float) -> np.ndarray:
+    """The mask of every sample inside a window whose aggregate Z is
+    beyond nsig.
 
     `z` is (rows, columns), `widths` the window lengths in samples, in
     ascending order; a window is judged only where all of its samples were
@@ -292,7 +305,7 @@ def excursions(z, widths, rho, nsig):
     return out
 
 
-def _nanmedian_rows(boxes):
+def _nanmedian_rows(boxes: np.ndarray) -> np.ndarray:
     """np.nanmedian(boxes, axis=1), by bottleneck when it is there: the same
     values to the bit (NaN where a row has none, the mean of the two middle
     values for an even count), without the masked-array sort numpy takes for
@@ -300,12 +313,14 @@ def _nanmedian_rows(boxes):
     and numpy's version would be most of the cost of residual_outliers."""
     try:
         import bottleneck
-    except ImportError:                                       # pragma: no cover
+    except ImportError:                                   # pragma: no cover
         return np.nanmedian(boxes, axis=1)
     return bottleneck.nanmedian(boxes, axis=1)
 
 
-def running_stats(values, window, step=None, min_valid=0.5, origin=0):
+def running_stats(values: np.ndarray, window: int,
+                  step: Optional[int] = None, min_valid: float = 0.5,
+                  origin: int = 0) -> Tuple[np.ndarray, np.ndarray]:
     """(local median, robust sigma) of `values` along its last axis.
 
     The median and 1.4826 times the median absolute deviation about it, in
@@ -322,7 +337,8 @@ def running_stats(values, window, step=None, min_valid=0.5, origin=0):
     window = int(window) | 1
     half = window // 2
     step = max(1, int(step) if step else window // 4)
-    centres = np.unique(np.r_[0, np.arange((-int(origin)) % step, m, step), m - 1])
+    centres = np.unique(
+        np.r_[0, np.arange((-int(origin)) % step, m, step), m - 1])
     med = np.full((n, m), np.nan)
     sig = np.full((n, m), np.nan)
     index = np.arange(m)
@@ -332,7 +348,7 @@ def running_stats(values, window, step=None, min_valid=0.5, origin=0):
             np.concatenate([pad, x[r], pad]), window)[centres]
         count = np.isfinite(boxes).sum(axis=1)
         with warnings.catch_warnings():
-            warnings.simplefilter("ignore", RuntimeWarning)
+            warnings.simplefilter('ignore', RuntimeWarning)
             mc = _nanmedian_rows(boxes)
             sc = mad_to_sigma * _nanmedian_rows(np.abs(boxes - mc[:, None]))
         ok = (count >= min_valid * window) & np.isfinite(sc) & (sc > 0)
@@ -344,31 +360,35 @@ def running_stats(values, window, step=None, min_valid=0.5, origin=0):
     return med.reshape(shape), sig.reshape(shape)
 
 
-def clip(values, window, nsig, **kwargs):
+def clip(values: np.ndarray, window: int, nsig: float,
+         **kwargs: Any) -> Tuple[np.ndarray, np.ndarray]:
     """(values with NaN where they sit beyond nsig robust sigma of the local
     median, the mask of what was set to NaN)."""
     values = np.asarray(values, dtype=float)
     med, sig = running_stats(values, window, **kwargs)
-    with np.errstate(invalid="ignore"):
+    with np.errstate(invalid='ignore'):
         cut = np.abs(values - med) > float(nsig) * sig
     cut &= np.isfinite(values) & np.isfinite(sig)
     return np.where(cut, np.nan, values), cut
 
 
-def _pieces(cube, fit, window):
+def _pieces(cube: str, fit: Any, window: int) -> Dict:
     """What every pass over a cube's residual needs, read once."""
     from .twoframe import (cube_grid, load_cube, row_parity)
     m = np.asarray(cube_grid(cube)).size
     _, _, w1, meta = load_cube(cube, dtype=np.float32, columns=np.arange(0, 1))
     n = w1.shape[0]
-    if len(fit["berv"]) != n:
-        raise SystemExit("the fit has %d rows and the cube %d: it was not made on"
-                         " this cube" % (len(fit["berv"]), n))
-    delta = -pixel_shift(np.asarray(fit["berv"], dtype=float), float(fit["dv"]))
+    if len(fit['berv']) != n:
+        emsg = ('the fit has {0} rows and the cube {1}: it was not made'
+                ' on this cube')
+        eargs = [len(fit['berv']), n]
+        raise SystemExit(emsg.format(*eargs))
+    delta = -pixel_shift(np.asarray(fit['berv'], dtype=float),
+                         float(fit['dv']))
     reach = int(np.ceil(np.abs(delta).max())) + 2
     window = int(window) | 1
     return dict(n=n, m=m, meta=meta, parity=row_parity(meta, n) % 2,
-                names=[os.path.basename(str(v)) for v in meta["filename"]],
+                names=[os.path.basename(str(v)) for v in meta['filename']],
                 delta=delta, reach=reach, window=window,
                 margin=reach + 16 + window)
 
@@ -389,7 +409,7 @@ STATIC_SHARE = 0.3
 STATIC_LEAST = 5
 
 
-def _sample_at(values, positions):
+def _sample_at(values: np.ndarray, positions: np.ndarray) -> np.ndarray:
     """Linear interpolation of rows of `values` at `positions` (same shape),
     NaN outside or where a neighbour is NaN."""
     width = values.shape[-1]
@@ -404,7 +424,9 @@ def _sample_at(values, positions):
     return np.where(inside, out, np.nan)
 
 
-def star_static(resid, delta, tgroup, external, trans=None):
+def star_static(resid: np.ndarray, delta: np.ndarray, tgroup: np.ndarray,
+                external: np.ndarray,
+                trans: Optional[np.ndarray] = None) -> np.ndarray:
     """The static residual, in the star's frame, of each star spectrum that is
     another star's template: (groups, columns), 0 where it is not known.
 
@@ -427,15 +449,16 @@ def star_static(resid, delta, tgroup, external, trans=None):
                              np.nan)
         carried = _sample_at(clear, x[None, :] + np.asarray(delta)[rows, None])
         count = np.isfinite(carried).sum(axis=0)
-        with np.errstate(all="ignore"), warnings.catch_warnings():
-            warnings.simplefilter("ignore", RuntimeWarning)
+        with np.errstate(all='ignore'), warnings.catch_warnings():
+            warnings.simplefilter('ignore', RuntimeWarning)
             median = np.nanmedian(carried, axis=0)
         enough = count >= max(STATIC_LEAST, STATIC_SHARE * rows.size)
         out[g] = np.where(enough & np.isfinite(median), median, 0.0)
     return out
 
 
-def take_static(resid, static, delta, tgroup, external):
+def take_static(resid: np.ndarray, static: np.ndarray, delta: np.ndarray,
+                tgroup: np.ndarray, external: np.ndarray) -> np.ndarray:
     """`resid` less each row's static residual (star_static), carried back
     to the row's frame; in place, and returned."""
     x = np.arange(resid.shape[1], dtype=float)
@@ -443,57 +466,62 @@ def take_static(resid, static, delta, tgroup, external):
         rows = np.flatnonzero(np.asarray(tgroup) == g)
         if not rows.size or not np.any(static[g]):
             continue
-        back = _sample_at(np.broadcast_to(static[g], (rows.size, static.shape[1])),
+        broadcast = np.broadcast_to(static[g], (rows.size, static.shape[1]))
+        back = _sample_at(broadcast,
                           x[None, :] - np.asarray(delta)[rows, None])
         resid[rows] -= np.nan_to_num(back)
     return resid
 
 
-def scaled_z(resid, sigma, window, origin=0):
+def scaled_z(resid: np.ndarray, sigma: np.ndarray, window: int,
+            origin: int = 0) -> np.ndarray:
     """A residual in sigmas: each sample divided by its own photon sigma,
     then that ratio by its local robust sigma (running_stats over `window`
     samples), about its local median. Where the photon sigmas are right,
     the local scale is 1 and the z is the sample's own; where they are all
     off by a factor, the scale takes it out. A sample with no sigma is NaN."""
-    with np.errstate(invalid="ignore", divide="ignore"):
+    with np.errstate(invalid='ignore', divide='ignore'):
         ratio = np.asarray(resid, dtype=float) / np.asarray(sigma, dtype=float)
     med, sig = running_stats(ratio, window, origin=origin)
-    with np.errstate(invalid="ignore"):
+    with np.errstate(invalid='ignore'):
         return (ratio - med) / sig
 
 
-def _residual_setup(cube, fit, window):
+def _residual_setup(cube: str, fit: Any, window: int) -> Dict:
     """What every block of a pass over the residual needs, read once: the
     cube's pieces (_pieces), the fit's components and amplitudes, its means
     and star-frame templates, and the rows whose star is another star's
     template (sgroup, external: star_static)."""
     from .twoframe import fit_means, fit_templates, fit_weight_settings
     part = _pieces(cube, fit, window)
-    n, m = part["n"], part["m"]
+    n, m = part['n'], part['m']
     out = dict(part=part, weighting=fit_weight_settings(fit),
-               P=np.asarray(fit["P"], dtype=float),
-               a=np.asarray(fit["a"], dtype=float),
-               Q=np.asarray(fit["Q"], dtype=float),
-               b=np.asarray(fit["b"], dtype=float))
-    out["means"], out["group"] = fit_means(fit, part["meta"], n, m)
-    out["T"], out["tgroup"] = fit_templates(fit, part["meta"], n, m)
-    files = list(getattr(fit, "files", []) or getattr(fit, "keys", lambda: [])())
+               P=np.asarray(fit['P'], dtype=float),
+               a=np.asarray(fit['a'], dtype=float),
+               Q=np.asarray(fit['Q'], dtype=float),
+               b=np.asarray(fit['b'], dtype=float))
+    out['means'], out['group'] = fit_means(fit, part['meta'], n, m)
+    out['T'], out['tgroup'] = fit_templates(fit, part['meta'], n, m)
+    keys_fn = getattr(fit, 'keys', lambda: [])
+    files = list(getattr(fit, 'files', []) or keys_fn())
     # the rows whose star is another star's template, grouped by member and
     #   parity: the star spectrum is in P (n_star = 1, a coefficient of 1),
     #   not in the star-frame means, so the rows are found by their parity
     sgroup, external = np.zeros(n, dtype=int), np.zeros(1, dtype=bool)
-    if "external_parities" in files and "parity" in files \
-            and len(fit["parity"]) == n:
-        parity_rows = np.asarray(fit["parity"], dtype=int)
+    if ('external_parities' in files and 'parity' in files
+            and len(fit['parity']) == n):
+        parity_rows = np.asarray(fit['parity'], dtype=int)
         kinds = np.unique(parity_rows)
         sgroup = np.searchsorted(kinds, parity_rows)
-        external = np.isin(kinds, np.asarray(fit["external_parities"],
+        external = np.isin(kinds, np.asarray(fit['external_parities'],
                                              dtype=int))
     out.update(sgroup=sgroup, external=external)
     return out
 
 
-def _residual_block(cube, setup, a0, b0, chunk=16):
+def _residual_block(
+        cube: str, setup: Dict, a0: int, b0: int, chunk: int = 16
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Every row's residual over the grid's columns a0:b0, panel 5's: the
     cube less the star block carried into the row's frame, the star-frame
     means, the observer block and the parity offset, NaN where the fit gave
@@ -501,32 +529,35 @@ def _residual_block(cube, setup, a0, b0, chunk=16):
     (the photon sigma, the telluric transmission)."""
     from .twoframe import (LanczosShifter, carried_means, load_cube,
                            star_model)
-    part = setup["part"]
-    n = part["n"]
-    P, a, Q, b = setup["P"], setup["a"], setup["Q"], setup["b"]
-    T = setup["T"]
+    part = setup['part']
+    n = part['n']
+    P, a, Q, b = setup['P'], setup['a'], setup['Q'], setup['b']
+    T = setup['T']
     _, data, w, _, noise, trans = load_cube(
         cube, dtype=np.float32, columns=np.arange(a0, b0),
-        with_sigma=True, with_trans=True, **setup["weighting"])
-    shifter = LanczosShifter(b0 - a0, a=8, max_shift=part["reach"])
+        with_sigma=True, with_trans=True, **setup['weighting'])
+    shifter = LanczosShifter(b0 - a0, half_width=8, max_shift=part['reach'])
     Tf = shifter.prepare(T[:, a0:b0]) if np.any(T[:, a0:b0]) else None
     resid = np.empty((n, b0 - a0), dtype=np.float32)
     for start in range(0, n, chunk):
         stop = min(start + chunk, n)
         rows = slice(start, stop)
         model = star_model(P[:, a0:b0], a[rows], shifter,
-                           part["delta"][rows], stop - start, b0 - a0)
+                           part['delta'][rows], stop - start, b0 - a0)
         if Tf is not None:
-            model += carried_means(Tf, setup["tgroup"], shifter,
-                                   part["delta"], start, stop)
+            model += carried_means(Tf, setup['tgroup'], shifter,
+                                   part['delta'], start, stop)
         model += b[rows] @ Q[:, a0:b0]
-        model += setup["means"][:, a0:b0][setup["group"][rows]]
+        model += setup['means'][:, a0:b0][setup['group'][rows]]
         resid[rows] = np.where(w[rows] > 0, data[rows] - model, np.nan)
     del data, w
     return resid, noise, trans
 
 
-def residual_rows(cube, fit, out=None, block=40000, chunk=16):
+def residual_rows(
+        cube: str, fit: Any, out: Optional[np.ndarray] = None,
+        block: Optional[int] = 40000, chunk: int = 16
+) -> Tuple[np.ndarray, List[str], np.ndarray]:
     """The residual of every row of the cube over the whole grid, panel 5's
     (_residual_block): ln f - savgol(ln f) less the whole model, star and
     observer, NaN where the fit gave no weight. Not divided by any sigma,
@@ -541,25 +572,30 @@ def residual_rows(cube, fit, out=None, block=40000, chunk=16):
              the orders it holds (0 even, 1 odd)
     """
     setup = _residual_setup(cube, fit, 1)
-    part = setup["part"]
-    n, m = part["n"], part["m"]
+    part = setup['part']
+    n, m = part['n'], part['m']
     if out is None:
         out = np.empty((n, m), dtype=np.float32)
     if tuple(out.shape) != (n, m):
-        raise ValueError("residual_rows: out is %s, the cube %d x %d"
-                         % (tuple(out.shape), n, m))
+        emsg = 'residual_rows: out is {0}, the cube {1} x {2}'
+        eargs = [tuple(out.shape), n, m]
+        raise LblPCA2DException(emsg.format(*eargs))
     step = m if block is None else int(block)
     for c0 in range(0, m, step):
         c1 = min(c0 + step, m)
-        a0, b0 = max(0, c0 - part["margin"]), min(m, c1 + part["margin"])
+        a0, b0 = max(0, c0 - part['margin']), min(m, c1 + part['margin'])
         resid, _, _ = _residual_block(cube, setup, a0, b0, chunk)
         out[:, c0:c1] = resid[:, c0 - a0:c1 - a0]
         del resid
-    return out, list(part["names"]), np.asarray(part["parity"], dtype=int)
+    return out, list(part['names']), np.asarray(part['parity'], dtype=int)
 
 
-def residual_z(cube, fit, window, block=40000, chunk=16, blocks=None,
-               columns=None):
+def residual_z(
+        cube: str, fit: Any, window: int, block: Optional[int] = 40000,
+        chunk: int = 16, blocks: Optional[int] = None,
+        columns: Optional[Tuple[int, int]] = None
+) -> Generator[Tuple[Tuple[int, int], int, int, slice, np.ndarray],
+              None, None]:
     """Yield the residual's z, chunk by chunk: (rows, c0, c1, inner, z).
 
     The residual is panel 5's: the cube less the star block carried into each
@@ -587,8 +623,8 @@ def residual_z(cube, fit, window, block=40000, chunk=16, blocks=None,
     (star_static): expected, it is not tested.
     """
     setup = _residual_setup(cube, fit, window)
-    part = setup["part"]
-    n, m = part["n"], part["m"]
+    part = setup['part']
+    n, m = part['n'], part['m']
     step = m if block is None else int(block)
     done = 0
     first, last = (0, m) if columns is None else (max(0, int(columns[0])),
@@ -598,26 +634,28 @@ def residual_z(cube, fit, window, block=40000, chunk=16, blocks=None,
             return
         done += 1
         c1 = min(c0 + step, last)
-        a0, b0 = max(0, c0 - part["margin"]), min(m, c1 + part["margin"])
+        a0, b0 = max(0, c0 - part['margin']), min(m, c1 + part['margin'])
         inner = slice(c0 - a0, c1 - a0)
         # every row's residual first: the static mismatch of a star measured
         #   against another star's template is a median over its rows
         resid, noise, trans = _residual_block(cube, setup, a0, b0, chunk)
-        if setup["external"].any():
-            static = star_static(resid, part["delta"], setup["sgroup"],
-                                 setup["external"], trans)
-            take_static(resid, static, part["delta"], setup["sgroup"],
-                        setup["external"])
+        if setup['external'].any():
+            static = star_static(resid, part['delta'], setup['sgroup'],
+                                 setup['external'], trans)
+            take_static(resid, static, part['delta'], setup['sgroup'],
+                        setup['external'])
         for start in range(0, n, chunk):
             stop = min(start + chunk, n)
-            z = scaled_z(resid[start:stop], noise[start:stop], part["window"],
+            z = scaled_z(resid[start:stop], noise[start:stop], part['window'],
                          origin=a0)
             yield (start, stop), c0, c1, inner, z
         del noise, trans, resid
 
 
-def noise_correlation(cube, fit, window, lags, blocks=4, chunk=16, clip_at=5.0,
-                      block=40000, narrate=False):
+def noise_correlation(cube: str, fit: Any, window: int, lags: int,
+                      blocks: int = 4, chunk: int = 16,
+                      clip_at: float = 5.0, block: int = 40000,
+                      narrate: bool = False) -> List[float]:
     """The residual's rho_1..rho_lags, measured on the run's own cube.
 
     A few blocks of `block` columns are enough: the whole point is the shape
@@ -641,8 +679,8 @@ def noise_correlation(cube, fit, window, lags, blocks=4, chunk=16, clip_at=5.0,
     spread = starts[::stride]
     order = spread + [s for s in starts if s not in spread]
     weights, total, used = 0.0, np.zeros(int(lags)), 0
-    pace = (bar(total=min(int(blocks), len(starts)), unit="block",
-                desc="residual correlation") if narrate else None)
+    pace = (bar(total=min(int(blocks), len(starts)), unit='block',
+                desc='residual correlation') if narrate else None)
     for c0 in order:
         if used >= int(blocks):
             break
@@ -663,19 +701,29 @@ def noise_correlation(cube, fit, window, lags, blocks=4, chunk=16, clip_at=5.0,
     if pace is not None:
         pace.close()
     if not weights:
-        log("the residual has no valid sample in any block of the grid: its"
-            " correlation is taken as zero", "warn")
+        log('the residual has no valid sample in any block of the grid: its'
+            ' correlation is taken as zero', 'warn')
         return [0.0] * int(lags)
     return list(total / weights)
 
 
-def residual_outliers(cube, fit, nsig, window, block=40000, chunk=16,
-                      column_frac=None, column_chi2=None, column_min_rows=10,
-                      excursion_nsig=None, excursion_samples=None, rho=None,
-                      excess_nsig=None, excess_chi2=None, excess_samples=None,
-                      excess_clip=10.0, bias_nsig=None, bias_samples=None,
-                      bias_clip=5.0, star_frac=None, star_chi2=None,
-                      star_bias_nsig=None, within=None, narrate=False):
+def residual_outliers(
+        cube: str, fit: Any, nsig: Optional[float], window: int,
+        block: int = 40000, chunk: int = 16,
+        column_frac: Optional[float] = None,
+        column_chi2: Optional[float] = None, column_min_rows: int = 10,
+        excursion_nsig: Optional[float] = None,
+        excursion_samples: Optional[int] = None,
+        rho: Optional[Sequence[float]] = None,
+        excess_nsig: Optional[float] = None,
+        excess_chi2: Optional[float] = None,
+        excess_samples: Optional[int] = None, excess_clip: float = 10.0,
+        bias_nsig: Optional[float] = None,
+        bias_samples: Optional[int] = None, bias_clip: float = 5.0,
+        star_frac: Optional[float] = None, star_chi2: Optional[float] = None,
+        star_bias_nsig: Optional[float] = None,
+        within: Optional[Tuple[int, int]] = None,
+        narrate: bool = False) -> Tuple[Dict[str, np.ndarray], Dict]:
     """(file -> (2, grid) mask of what to NaN, a report).
 
     Row 0 of each mask is the even orders, row 1 the odd ones, as
@@ -725,7 +773,7 @@ def residual_outliers(cube, fit, nsig, window, block=40000, chunk=16,
     stays silent for the half hour a large cube can take.
     """
     part = _pieces(cube, fit, window)
-    n, m, names, parity = part["n"], part["m"], part["names"], part["parity"]
+    n, m, names, parity = part['n'], part['m'], part['names'], part['parity']
     first, last = ((0, m) if within is None
                    else (max(0, int(within[0])), min(m, int(within[1]))))
     span = last - first
@@ -746,13 +794,14 @@ def residual_outliers(cube, fit, nsig, window, block=40000, chunk=16,
                    int(bias_samples or 0), 8)
         if narrate:
             log("  first the residual's own correlation, on 4 blocks spread"
-                " over the grid: it sets what a window of samples is worth")
+                ' over the grid: it sets what a window of samples is worth')
             started = time.time()
         rho = noise_correlation(cube, fit, window, lags, chunk=chunk,
                                 narrate=narrate)
         if narrate:
-            log("  the residual's correlation measured in %s"
-                % human(time.time() - started), "value")
+            msg = "  the residual's correlation measured in {0}"
+            margs = [human(time.time() - started)]
+            log(msg.format(*margs), 'value')
     rho = list(rho or [])
     # per order parity and per OBSERVER column, over every exposure: how many
     # were measured there, how many were flagged, and the z^2 of the rest
@@ -772,7 +821,7 @@ def residual_outliers(cube, fit, nsig, window, block=40000, chunk=16,
     by_star = bool(star_frac) and bool(star_chi2) and bool(nsig)
     by_star_bias = bool(star_bias_nsig) and bool(bias_samples)
     if by_star or by_star_bias:
-        shift = np.rint(part["delta"]).astype(int)
+        shift = np.rint(part['delta']).astype(int)
         s_seen = np.zeros((2, span), dtype=np.int32)
         s_taken = np.zeros((2, span), dtype=np.int32)
         s_kept = np.zeros((2, span), dtype=np.int32)
@@ -788,14 +837,17 @@ def residual_outliers(cube, fit, nsig, window, block=40000, chunk=16,
     if narrate:
         width = span if block is None else min(int(block), span)
         n_blocks = 1 if block is None else len(range(first, last, int(block)))
-        log("  the residual, block by block: %d blocks of %d grid columns,"
-            " each read from the cube (flux, sigma, transmission) with the"
-            " model rebuilt there for its %d rows, then tested"
-            % (n_blocks, width, n))
-        pace = bar(total=n_blocks, unit="block", desc="residual clip")
+        msg = ('  the residual, block by block: {0} blocks of {1} grid'
+               ' columns, each read from the cube (flux, sigma,'
+               ' transmission) with the model rebuilt there for its {2}'
+               ' rows, then tested')
+        margs = [n_blocks, width, n]
+        log(msg.format(*margs))
+        pace = bar(total=n_blocks, unit='block', desc='residual clip')
         started = time.time()
     for (start, stop), c0, c1, inner, z in residual_z(
-            cube, fit, window, block=block, chunk=chunk, columns=(first, last)):
+            cube, fit, window, block=block, chunk=chunk,
+            columns=(first, last)):
         # the grid's columns c0:c1 are the arrays' d0:d1
         d0, d1 = c0 - first, c1 - first
         measured = np.isfinite(z)
@@ -834,7 +886,8 @@ def residual_outliers(cube, fit, nsig, window, block=40000, chunk=16,
                     s_sum[p, d0:d1] += np.where(steady, zs, 0.0)
                     s_n[p, d0:d1] += steady
         if by_bias:
-            steady = measured[:, inner] & (np.abs(z[:, inner]) <= float(bias_clip))
+            steady = (measured[:, inner]
+                     & (np.abs(z[:, inner]) <= float(bias_clip)))
             signed = np.where(steady, z[:, inner], 0.0)
             rows_parity = parity[start:stop]
             for p in (0, 1):
@@ -843,7 +896,8 @@ def residual_outliers(cube, fit, nsig, window, block=40000, chunk=16,
                     all_z[p, d0:d1] += signed[which].sum(axis=0)
                     bias_n[p, d0:d1] += steady[which].sum(axis=0)
         if by_excess:
-            inside = measured[:, inner] & (np.abs(z[:, inner]) <= float(excess_clip))
+            inside = (measured[:, inner]
+                     & (np.abs(z[:, inner]) <= float(excess_clip)))
             square = np.where(inside, z[:, inner] ** 2, 0.0)
             rows_parity = parity[start:stop]
             for p in (0, 1):
@@ -869,8 +923,9 @@ def residual_outliers(cube, fit, nsig, window, block=40000, chunk=16,
             pace.update(1)
     if pace is not None:
         pace.close()
-        log("  the residual's pass over the grid: %s"
-            % human(time.time() - started), "value")
+        msg = "  the residual's pass over the grid: {0}"
+        margs = [human(time.time() - started)]
+        log(msg.format(*margs), 'value')
 
     frac = np.divide(taken, seen, out=np.zeros((2, span)), where=seen > 0)
     chi2 = np.divide(sum_z2, kept, out=np.zeros((2, span)), where=kept > 0)
@@ -881,17 +936,19 @@ def residual_outliers(cube, fit, nsig, window, block=40000, chunk=16,
                   rho=rho, widths=widths, excess=None, bias=None,
                   variance=[window_variance(w, rho) for w in widths])
     if by_bias:
-        mean_z = np.divide(all_z, bias_n, out=np.zeros((2, span)), where=bias_n > 0)
+        mean_z = np.divide(all_z, bias_n, out=np.zeros((2, span)),
+                           where=bias_n > 0)
         zbias = coherent_bias(mean_z, bias_n, int(bias_samples), rho,
                               min_rows=int(column_min_rows))
-        regions = (zbias > float(bias_nsig)) & (bias_n >= int(column_min_rows))
+        enough = bias_n >= int(column_min_rows)
+        regions = (zbias > float(bias_nsig)) & enough
         added = 0
         for name in names:
             added += int((regions & ~out[name]).sum())
             out[name] |= regions
-        report["bias"] = dict(mean=mean_z, z=zbias, regions=regions,
+        report['bias'] = dict(mean=mean_z, z=zbias, regions=regions,
                               n_columns=int(regions.sum()), added=added,
-                              measured=int((bias_n >= int(column_min_rows)).sum()),
+                              measured=int(enough.sum()),
                               threshold=float(bias_nsig),
                               samples=int(bias_samples))
         columns = columns | regions
@@ -905,14 +962,15 @@ def residual_outliers(cube, fit, nsig, window, block=40000, chunk=16,
         windowed, excess = excess_rms(column_chi2_all, all_n,
                                       int(excess_samples), length,
                                       min_rows=int(column_min_rows))
-        regions = (excess > float(excess_nsig)) & (all_n >= int(column_min_rows))
+        regions = ((excess > float(excess_nsig))
+                  & (all_n >= int(column_min_rows)))
         if excess_chi2:
             regions &= windowed > float(excess_chi2)
         added = 0
         for name in names:
             added += int((regions & ~out[name]).sum())
             out[name] |= regions
-        report["excess"] = dict(
+        report['excess'] = dict(
             chi2=column_chi2_all, windowed=windowed, excess=excess,
             regions=regions, n_columns=int(regions.sum()), added=added,
             length=length, measured=int((all_n >= int(column_min_rows)).sum()),
@@ -943,7 +1001,8 @@ def residual_outliers(cube, fit, nsig, window, block=40000, chunk=16,
                         thresholds=(float(star_frac), float(star_chi2)))
             star_cols |= by_frac
         if by_star_bias:
-            s_mean = np.divide(s_sum, s_n, out=np.zeros((2, span)), where=s_n > 0)
+            s_mean = np.divide(s_sum, s_n, out=np.zeros((2, span)),
+                              where=s_n > 0)
             s_zbias = coherent_bias(s_mean, s_n, int(bias_samples), rho,
                                     min_rows=int(column_min_rows))
             by_bias = ((s_zbias > float(star_bias_nsig))
@@ -965,7 +1024,7 @@ def residual_outliers(cube, fit, nsig, window, block=40000, chunk=16,
         star.update(columns=star_cols, n_columns=int(star_cols.sum()),
                     measured=int((s_seen >= int(column_min_rows)).sum()),
                     added=added)
-        report["star"] = star
+        report['star'] = star
     if wanted:
         columns = ((seen >= int(column_min_rows)) & (frac > float(column_frac))
                    & (chi2 > float(column_chi2)))

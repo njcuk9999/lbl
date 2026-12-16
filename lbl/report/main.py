@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import tempfile
 import traceback
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -36,7 +37,8 @@ PREAMBLE = r"""\documentclass[a4paper,11pt]{article}
 """
 
 
-def _longitude(instrument, data_source, earth_location):
+def _longitude(instrument: Optional[str], data_source: Optional[str],
+               earth_location: Optional[str]) -> Optional[float]:
     """The observatory's east longitude [deg], where the summary's nights
     are cut (local noon there), or None, said in the log, when it is not
     known: the summary then counts no night."""
@@ -46,13 +48,14 @@ def _longitude(instrument, data_source, earth_location):
             return astro.site_longitude(earth_location)
         return astro.observatory_longitude(instrument, data_source)
     except Exception as exc:                                  # noqa: BLE001
-        log.warning('the report counts no night: the observatory, where '
-                    'nights are cut at local noon, is not known ({0})'
-                    ''.format(exc))
+        msg = ('the report counts no night: the observatory, where '
+               'nights are cut at local noon, is not known ({0})')
+        margs = [exc]
+        log.warning(msg.format(*margs))
         return None
 
 
-def _escape(text):
+def _escape(text: Any) -> str:
     """Make a string safe for LaTeX. Object names carry underscores."""
     out = str(text)
     for char in ('\\', '&', '%', '$', '#', '_', '{', '}'):
@@ -60,18 +63,18 @@ def _escape(text):
     return out.replace('~', '\\textasciitilde{}')
 
 
-def _table(rows):
+def _table(rows: List[Tuple[Any, Any, Any]]) -> str:
     """The summary table, as LaTeX."""
     lines = [r'\begin{center}', r'\begin{tabular}{lrl}', r'\toprule',
              r'Quantity & Value & Unit \\', r'\midrule']
     for label, value, unit in rows:
-        lines.append('%s & %s & %s \\\\'
-                     % (_escape(label), _escape(value), _escape(unit)))
+        lines.append('{0} & {1} & {2} \\\\'.format(
+            _escape(label), _escape(value), _escape(unit)))
     lines += [r'\bottomrule', r'\end{tabular}', r'\end{center}']
     return '\n'.join(lines)
 
 
-def _planets(template_file):
+def _planets(template_file: Optional[str]) -> Optional[Dict]:
     """The companions whose Keplerian velocities registered the spectra of
     the template (its PLANETS extension, lbl/science/planets.py), or None"""
     if not template_file or not os.path.exists(template_file):
@@ -86,53 +89,66 @@ def _planets(template_file):
             orbits = []
             for row in table:
                 # an epoch not given is NaN in the table, None here
-                t0 = float(row['t0']) if row['t0'] == row['t0'] else None
-                tp = float(row['tp']) if row['tp'] == row['tp'] else None
-                epoch = ('t0 %.5f' % t0 if t0 is not None
-                         else 'tp %.5f' % tp)
+                var_t0 = (float(row['t0']) if row['t0'] == row['t0']
+                          else None)
+                var_tp = (float(row['tp']) if row['tp'] == row['tp']
+                          else None)
+                epoch = ('t0 {0:.5f}'.format(var_t0)
+                         if var_t0 is not None
+                         else 'tp {0:.5f}'.format(var_tp))
                 orbits.append(dict(name=str(row['name']),
                                    period=float(row['period']),
                                    k=float(row['k']), e=float(row['e']),
-                                   omega=float(row['omega']), t0=t0, tp=tp,
-                                   epoch=epoch,
+                                   omega=float(row['omega']), t0=var_t0,
+                                   tp=var_tp, epoch=epoch,
                                    reference=str(row['reference'])))
         return dict(star=header.get('PLNSTAR', '?'),
                     catalog=header.get('PLNCAT', '?'), orbits=orbits)
     except Exception as exc:                                  # noqa: BLE001
-        log.warning('report: cannot read the orbits of {0} ({1})'.format(
-            template_file, exc))
+        msg = 'report: cannot read the orbits of {0} ({1})'
+        margs = [template_file, exc]
+        log.warning(msg.format(*margs))
         return None
 
 
-def _planet_section(planets):
+def _planet_section(planets: Dict) -> str:
     """The page that says which orbits the template was made on, as LaTeX"""
     lines = [r'\subsection*{Template made on known orbits}',
              'The spectra were registered with their BERV plus the Keplerian '
              'velocity of the star at their time (PLANETS = True), and the '
              'template made in one pass instead of iterating on the '
              'velocities. The velocities reported stay corrected for the '
-             'BERV only. Star \\texttt{%s}, orbits from \\texttt{%s}:'
-             % (_escape(planets['star']), _escape(planets['catalog'])),
+             'BERV only. Star \\texttt{{{0}}}, orbits from '
+             '\\texttt{{{1}}}:'.format(
+                 _escape(planets['star']), _escape(planets['catalog'])),
              r'\begin{center}\small', r'\begin{tabular}{lrrrrl}', r'\toprule',
              r'Companion & $P$ (d) & $K$ (m/s) & $e$ & $\omega$ (deg) & '
              r'Epoch (BJD) \\', r'\midrule']
     for orbit in planets['orbits']:
-        lines.append('%s & %.6g & %.2f & %.4f & %.1f & %s \\\\'
-                     % (_escape(orbit['name']), orbit['period'], orbit['k'],
-                        orbit['e'], orbit['omega'], _escape(orbit['epoch'])))
+        lines.append(
+            '{0} & {1:.6g} & {2:.2f} & {3:.4f} & {4:.1f} & {5} \\\\'.format(
+                _escape(orbit['name']), orbit['period'], orbit['k'],
+                orbit['e'], orbit['omega'], _escape(orbit['epoch'])))
     lines += [r'\bottomrule', r'\end{tabular}', r'\end{center}',
               r'\begin{itemize}']
     for orbit in planets['orbits']:
-        lines.append(r'\item %s: %s' % (_escape(orbit['name']),
-                                         _escape(orbit['reference'] or '?')))
+        lines.append(r'\item {0}: {1}'.format(
+            _escape(orbit['name']), _escape(orbit['reference'] or '?')))
     lines.append(r'\end{itemize}')
     return '\n'.join(lines)
 
 
-def make_report(data_dir, rdb_file, title, science_dir=None, tc_dir=None,
-                known_periods=None, template_file=None, ephemerides_of=None,
-                star=None, instrument=None, data_source=None,
-                earth_location=None, tois_of=None):
+def make_report(data_dir: str, rdb_file: str, title: str,
+                science_dir: Optional[str] = None,
+                tc_dir: Optional[str] = None,
+                known_periods: Optional[List[float]] = None,
+                template_file: Optional[str] = None,
+                ephemerides_of: Optional[str] = None,
+                star: Optional[str] = None,
+                instrument: Optional[str] = None,
+                data_source: Optional[str] = None,
+                earth_location: Optional[str] = None,
+                tois_of: Optional[str] = None) -> Optional[str]:
     """Write the report of one run. Returns the path of the PDF, or None.
 
     :param data_dir: str, the run's DATA_DIR
@@ -190,7 +206,7 @@ def make_report(data_dir, rdb_file, title, science_dir=None, tc_dir=None,
 
     folder = os.path.join(data_dir, FOLDER)
     os.makedirs(folder, exist_ok=True)
-    out = os.path.join(folder, '%s.pdf' % title)
+    out = os.path.join(folder, '{0}.pdf'.format(title))
 
     # WHAT THE REPORT TRIES TO DRAW, in order. A page that fails is noted and
     # the report goes on: better an incomplete report than a run that stops
@@ -286,8 +302,8 @@ def make_report(data_dir, rdb_file, title, science_dir=None, tc_dir=None,
         chunk = lines[first:first + per_page]
         name = 'Activity lines'
         if len(lines) > per_page:
-            name += ', %d to %d of %d' % (first + 1, first + len(chunk),
-                                          len(lines))
+            name += ', {0} to {1} of {2}'.format(
+                first + 1, first + len(chunk), len(lines))
         wanted.append((name, lambda chunk=chunk: figures.page_activity(
             plt, table, chunk, title)))
     # THE TAPAS SPLINES, so that the telluric pages centre themselves on the
@@ -319,14 +335,14 @@ def make_report(data_dir, rdb_file, title, science_dir=None, tc_dir=None,
             try:
                 fig = draw()
             except Exception as exc:                          # noqa: BLE001
-                missing.append('%s: %s' % (name, exc))
+                missing.append('{0}: {1}'.format(name, exc))
                 log.warning('report page "{0}" failed: {1}'.format(name, exc))
                 log.warning(traceback.format_exc(limit=2))
                 continue
             if fig is None:
-                missing.append('%s: nothing to draw' % name)
+                missing.append('{0}: nothing to draw'.format(name))
                 continue
-            path = os.path.join(work, 'page%02d.pdf' % index)
+            path = os.path.join(work, 'page{0:02d}.pdf'.format(index))
             fig.savefig(path, bbox_inches='tight')
             plt.close(fig)
             # PRELIMINARY: the red warning sign in its upper right corner
@@ -335,8 +351,9 @@ def make_report(data_dir, rdb_file, title, science_dir=None, tc_dir=None,
             try:
                 stamp.stamp_pdf(path, path)
             except Exception as exc:                          # noqa: BLE001
-                log.warning('report page "{0}" has no Preliminary sign: {1}'
-                            .format(name, exc))
+                msg = 'report page "{0}" has no Preliminary sign: {1}'
+                margs = [name, exc]
+                log.warning(msg.format(*margs))
             drawn.append((name, path))
         rows = list(stats.summarise(table, _longitude(
             instrument, data_source, earth_location)))
@@ -344,35 +361,43 @@ def make_report(data_dir, rdb_file, title, science_dir=None, tc_dir=None,
         if iterations is not None and np.isfinite(iterations).any():
             iterations = iterations[np.isfinite(iterations)]
             rows.append(('Iterations to converge',
-                         'median %g (%d to %d)'
-                         % (np.median(iterations), np.min(iterations),
-                            np.max(iterations)), ''))
+                         'median {0:g} ({1:d} to {2:d})'.format(
+                             np.median(iterations), np.min(iterations),
+                             np.max(iterations)), ''))
         rows.append(('Template frame',
-                     'BERV + Keplerian, %d orbit(s) of %s'
-                     % (len(planets['orbits']), planets['star'])
+                     ('BERV + Keplerian, {0:d} orbit(s) of {1}'.format(
+                         len(planets['orbits']), planets['star']))
                      if planets is not None else 'BERV, velocities iterated',
                      ''))
         if fit is not None:
-            for planet, k, sk in zip(fit['planets'], fit['k'], fit['sk']):
-                rows.append(('K of %s' % planet.get('name', '?'),
-                             '%.2f +- %.2f (%.1f sigma)'
-                             % (k, sk, abs(k) / sk if sk > 0 else 0), 'm/s'))
-            rows.append(('Jitter of the K fit', '%.2f' % fit['jitter'],
-                         'm/s'))
+            for planet, k_value, sk_value in zip(
+                    fit['planets'], fit['k'], fit['sk']):
+                rows.append((
+                    'K of {0}'.format(planet.get('name', '?')),
+                    '{0:.2f} +- {1:.2f} ({2:.1f} sigma)'.format(
+                        k_value, sk_value,
+                        abs(k_value) / sk_value if sk_value > 0 else 0),
+                    'm/s'))
+            rows.append(('Jitter of the K fit',
+                         '{0:.2f}'.format(fit['jitter']), 'm/s'))
         for row in (injected or dict()).get('rows') or []:
             signal = row['signal']
-            rows.append(('Injected signal, P = %g d' % signal['period'],
-                         'K %.2f injected, %.2f +%.2f -%.2f recovered '
-                         '(%+.1f sigma)'
-                         % (signal['k'], row['k'][0], row['k'][2] - row['k'][0],
-                            row['k'][0] - row['k'][1], row['sigma']), 'm/s'))
+            rows.append((
+                'Injected signal, P = {0:g} d'.format(signal['period']),
+                'K {0:.2f} injected, {1:.2f} +{2:.2f} -{3:.2f} recovered '
+                '({4:+.1f} sigma)'.format(
+                    signal['k'], row['k'][0],
+                    row['k'][2] - row['k'][0],
+                    row['k'][0] - row['k'][1], row['sigma']),
+                'm/s'))
         if lines:
             chi2 = [figures.activity_stats(table, key)[2]
-                    for key, _, _ in lines]
+                    for key, name, label in lines]
             top = int(np.nanargmax(chi2)) if np.isfinite(chi2).any() else 0
-            rows.append(('Activity lines',
-                         '%d measured, most variable %s (chi2_r %.2g)'
-                         % (len(lines), lines[top][1], chi2[top]), ''))
+            rows.append((
+                'Activity lines',
+                '{0:d} measured, most variable {1} (chi2_r {2:.2g})'.format(
+                    len(lines), lines[top][1], chi2[top]), ''))
         built = _build(work, out, title, rdb_file, rows, drawn, missing,
                        planets, fit, injected)
         if built is None:
@@ -382,7 +407,9 @@ def make_report(data_dir, rdb_file, title, science_dir=None, tc_dir=None,
         shutil.rmtree(work, ignore_errors=True)
 
 
-def _fit_ephemerides(object_name, table, planets, tois_of=None):
+def _fit_ephemerides(object_name: Optional[str], table: Dict[str, Any],
+                     planets: Optional[Dict],
+                     tois_of: Optional[str] = None) -> Optional[Dict]:
     """The joint fit of the K of the star's planets at their published
     ephemerides (lbl.report.kepfit): its confirmed planets of
     ephemerides.yaml (object_name, PLANETS) and its TESS objects of
@@ -407,9 +434,9 @@ def _fit_ephemerides(object_name, table, planets, tois_of=None):
             tois = []
             for toi in archive.tess_objects(tois_of):
                 period = float(toi['period'])
-                if any(abs(float(p['period']) - period)
+                if any(abs(float(existing['period']) - period)
                        < archive.SAME_PERIOD * period
-                       for p in fitted + list(known)):
+                       for existing in fitted + list(known)):
                     continue
                 tois.append(dict(name=' '.join(filter(None, (
                     toi['name'], toi.get('disposition')))), period=period,
@@ -426,18 +453,24 @@ def _fit_ephemerides(object_name, table, planets, tois_of=None):
         result.update(star=found['star'] if found else
                       kepler.SUFFIXES.sub('', str(tois_of)),
                       catalog=' and '.join(sources))
-        for planet, k, sk in zip(fitted, result['k'], result['sk']):
-            log.general('report: {0}, P = {1:.6g} d: K = {2:.2f} +- {3:.2f} '
-                        'm/s'.format(planet.get('name', '?'),
-                                     float(planet['period']), k, sk))
+        for planet, k_value, sk_value in zip(
+                fitted, result['k'], result['sk']):
+            msg = ('report: {0}, P = {1:.6g} d: K = {2:.2f} +- {3:.2f} '
+                   'm/s')
+            margs = [planet.get('name', '?'), float(planet['period']),
+                     k_value, sk_value]
+            log.general(msg.format(*margs))
         return result
     except Exception as exc:                                  # noqa: BLE001
-        log.warning('report: no fit of K at the published ephemerides '
-                    '({0})'.format(exc))
+        msg = ('report: no fit of K at the published ephemerides '
+               '({0})')
+        margs = [exc]
+        log.warning(msg.format(*margs))
         return None
 
 
-def _injection_fit(science_dir, table):
+def _injection_fit(science_dir: Optional[str],
+                   table: Dict[str, Any]) -> Optional[Dict]:
     """An injection test's signals (lbl.science.injection, recorded for the
     spectra of science_dir) and the MCMC of the velocities at their periods
     (lbl.pca2d.keplerfit.posteriors): dict(signals, rows, error), rows what
@@ -460,38 +493,41 @@ def _injection_fit(science_dir, table):
             return out
         out['rows'] = injection.recovery(post, found)
         for row in out['rows']:
-            log.general('report: injected P = {0:g} d, K = {1:.2f} m/s: '
-                        'recovered {2:.2f} +- {3:.2f} m/s ({4:+.1f} sigma)'
-                        .format(row['signal']['period'], row['signal']['k'],
-                                row['k'][0],
-                                0.5 * (row['k'][2] - row['k'][1]),
-                                row['sigma']))
+            msg = ('report: injected P = {0:g} d, K = {1:.2f} m/s: '
+                   'recovered {2:.2f} +- {3:.2f} m/s ({4:+.1f} sigma)')
+            margs = [row['signal']['period'], row['signal']['k'],
+                     row['k'][0],
+                     0.5 * (row['k'][2] - row['k'][1]),
+                     row['sigma']]
+            log.general(msg.format(*margs))
     except Exception as exc:                                  # noqa: BLE001
-        log.warning('report: no fit of the injected signals ({0})'.format(
-            exc))
+        msg = 'report: no fit of the injected signals ({0})'
+        margs = [exc]
+        log.warning(msg.format(*margs))
         out['error'] = str(exc)
     return out
 
 
-def _injection_section(injected):
+def _injection_section(injected: Dict) -> str:
     """The page of an injection test: the signals added to the BERV, and
     what the MCMC recovered of each, as LaTeX"""
     from lbl.science import injection
     lines = [r'\subsection*{The injection test}',
              'Keplerian signals were added to the BERV of these spectra '
              '(relativistically, at each spectrum\'s BJD; '
-             '\\texttt{lbl.science.injection}): %s (phases at BJD %.1f, '
-             'from the inferior conjunction). Each is fitted by MCMC at its '
-             'injected period, all at once (circular for a circular signal, '
-             'Keplerian otherwise; one offset, a jitter); $\\Delta K$ is the '
-             'recovered $K$ less the injected one, $\\sigma$ the half 16--84 '
-             'width of $K$\'s posterior, $\\Delta\\lambda$ the recovered '
-             'mean longitude less the injected one at the middle of the '
-             'campaign.' % (_escape(injection.describe(injected['signals'])),
-                            injection.EPOCH)]
+             '\\texttt{{lbl.science.injection}}): {0} (phases at BJD '
+             '{1:.1f}, from the inferior conjunction). Each is fitted by '
+             'MCMC at its injected period, all at once (circular for a '
+             'circular signal, Keplerian otherwise; one offset, a '
+             'jitter); $\\Delta K$ is the recovered $K$ less the injected '
+             'one, $\\sigma$ the half 16--84 width of $K$\'s posterior, '
+             '$\\Delta\\lambda$ the recovered mean longitude less the '
+             'injected one at the middle of the campaign.'.format(
+                 _escape(injection.describe(injected['signals'])),
+                 injection.EPOCH)]
     if not injected.get('rows'):
-        lines.append(r'\par No fit: %s.' % _escape(injected.get('error')
-                                                    or 'none made'))
+        lines.append(r'\par No fit: {0}.'.format(
+            _escape(injected.get('error') or 'none made')))
         return '\n'.join(lines)
     lines += [r'\begin{center}\small', r'\begin{tabular}{rrrrrr}',
               r'\toprule',
@@ -499,53 +535,58 @@ def _injection_section(injected):
               r'$\Delta K/\sigma$ & $\Delta\lambda$ (deg) \\',
               r'\midrule']
 
-    def spread(values, digits):
+    def spread(values: Tuple[float, float, float], digits: int) -> str:
         mid, low, high = values
-        return '$%.*f^{+%.*f}_{-%.*f}$' % (digits, mid, digits, high - mid,
-                                            digits, mid - low)
+        return '${0:.{3}f}^{{+{1:.{3}f}}}_{{-{2:.{3}f}}}$'.format(
+            mid, high - mid, mid - low, digits)
     for row in injected['rows']:
-        lines.append('%g & %.2f & %s & %s & %+.1f & %s \\\\'
-                     % (row['signal']['period'], row['signal']['k'],
-                        spread(row['k'], 2), spread(row['dk'], 2),
-                        row['sigma'], spread(row['dlam'], 0)))
+        lines.append(
+            '{0:g} & {1:.2f} & {2} & {3} & {4:+.1f} & {5} \\\\'.format(
+                row['signal']['period'], row['signal']['k'],
+                spread(row['k'], 2), spread(row['dk'], 2),
+                row['sigma'], spread(row['dlam'], 0)))
     lines += [r'\bottomrule', r'\end{tabular}', r'\end{center}']
     return '\n'.join(lines)
 
 
-def _ephemeris_section(fit):
+def _ephemeris_section(fit: Dict) -> str:
     """The page that says which planets had their K fitted at their
     published ephemerides and what K they got, as LaTeX"""
     lines = [r'\subsection*{K fitted at the published ephemerides}',
              'The K of the confirmed planets and TESS objects of interest '
              '(candidates included) fitted together on the '
              'velocities (circular orbits, period and time of inferior '
-             'conjunction of %s fixed, one offset, a jitter of '
-             '%.2f m/s added to the error bars%s), %d velocities. '
-             'Star \\texttt{%s}:'
-             % (_escape(fit['catalog']), fit['jitter'],
-                ', the known orbits held fixed' if fit['known'] else '',
-                fit['nfit'], _escape(fit['star'])),
+             'conjunction of {0} fixed, one offset, a jitter of '
+             '{1:.2f} m/s added to the error bars{2}), {3} velocities. '
+             'Star \\texttt{{{4}}}:'.format(
+                 _escape(fit['catalog']), fit['jitter'],
+                 ', the known orbits held fixed' if fit['known'] else '',
+                 fit['nfit'], _escape(fit['star'])),
              r'\begin{center}\small', r'\begin{tabular}{lrrrr}',
              r'\toprule',
              r'Name & $P$ (d) & $T_0$ (BJD) & $K$ (m/s) & '
              r'$K/\sigma_K$ \\', r'\midrule']
-    for planet, k, sk in zip(fit['planets'], fit['k'], fit['sk']):
-        lines.append('%s & %.6g & %.5f & %.2f $\\pm$ %.2f & %.1f \\\\'
-                     % (_escape(planet.get('name', '?')),
-                        float(planet['period']), float(planet['t0']), k, sk,
-                        abs(k) / sk if sk > 0 else 0))
+    for planet, k_value, sk_value in zip(
+            fit['planets'], fit['k'], fit['sk']):
+        lines.append(
+            '{0} & {1:.6g} & {2:.5f} & {3:.2f} $\\pm$ {4:.2f} & '
+            '{5:.1f} \\\\'.format(
+                _escape(planet.get('name', '?')),
+                float(planet['period']), float(planet['t0']), k_value,
+                sk_value, abs(k_value) / sk_value if sk_value > 0 else 0))
     lines += [r'\bottomrule', r'\end{tabular}', r'\end{center}',
               r'\begin{itemize}']
     for planet in fit['planets']:
-        lines.append(r'\item %s: ephemeris from %s'
-                     % (_escape(planet.get('name', '?')),
-                        _escape(planet.get('reference') or
-                                planet.get('source') or '?')))
+        lines.append(r'\item {0}: ephemeris from {1}'.format(
+            _escape(planet.get('name', '?')),
+            _escape(planet.get('reference') or
+                    planet.get('source') or '?')))
     lines.append(r'\end{itemize}')
     return '\n'.join(lines)
 
 
-def _zero_point_example(table, data_dir, science_dir):
+def _zero_point_example(table: Dict[str, Any], data_dir: str,
+                        science_dir: Optional[str]) -> Optional[str]:
     """The delivered file of the exposure of median SNR, whose telluric fit
     the report draws, or None (the science folder may be the cleaned one,
     <object>_tc, whose files hold no tellurics to fit)"""
@@ -573,7 +614,7 @@ def _zero_point_example(table, data_dir, science_dir):
     return None
 
 
-def _tapas_file(data_dir):
+def _tapas_file(data_dir: str) -> Optional[str]:
     """The TAPAS file of this DATA_DIR, where the rest of LBL keeps it
     (tellu_clean.get_tapas_lbl): its copy in other/, else
     models/tellurics/ (io.model_path); None when neither is there."""
@@ -590,14 +631,16 @@ def _tapas_file(data_dir):
     return path if os.path.exists(path) else None
 
 
-def _zero_point_figure(plt, path, data_dir, title):
+def _zero_point_figure(plt: Any, path: str, data_dir: str,
+                       title: str) -> Any:
     """The telluric fit of one exposure (the instrument's own figure)"""
     from lbl.instruments import espadons
-    return espadons.telluric_figure(plt, path, tapas_file=_tapas_file(data_dir),
+    return espadons.telluric_figure(plt, path,
+                                    tapas_file=_tapas_file(data_dir),
                                     title=title)
 
 
-def _activity_labels():
+def _activity_labels() -> Dict:
     """The usual name of each activity line ({'He 1.08333': 'He I 10830'}),
     from the catalog; empty if it cannot be read (the pages then name the
     lines by their key)"""
@@ -608,7 +651,7 @@ def _activity_labels():
         return dict()
 
 
-def _tapas(data_dir):
+def _tapas(data_dir: str) -> Tuple[Optional[Any], Optional[Any]]:
     """The TAPAS splines of this run, or (None, None).
 
     Only used to find where the deepest line of each species sits; a report
@@ -633,8 +676,11 @@ def _tapas(data_dir):
         return None, None
 
 
-def _build(work, out, title, rdb_file, rows, drawn, missing, planets=None,
-           fit=None, injected=None):
+def _build(work: str, out: str, title: str, rdb_file: str,
+           rows: List[Tuple[Any, Any, Any]],
+           drawn: List[Tuple[str, str]], missing: List[str],
+           planets: Optional[Dict] = None, fit: Optional[Dict] = None,
+           injected: Optional[Dict] = None) -> Optional[str]:
     """Run pdflatex on the assembled document. None if LaTeX is not there."""
     from lbl.core.io import find_pdflatex
     pdflatex = find_pdflatex()
@@ -644,8 +690,9 @@ def _build(work, out, title, rdb_file, rows, drawn, missing, planets=None,
                     'path): the report falls back to plain pages')
         return None
     body = [PREAMBLE,
-            r'\section*{LBL report: %s}' % _escape(title),
-            r'\textit{From %s}' % _escape(os.path.basename(rdb_file)),
+            r'\section*{{LBL report: {0}}}'.format(_escape(title)),
+            r'\textit{{From {0}}}'.format(
+                _escape(os.path.basename(rdb_file))),
             r'\vspace{2mm}']
     # the red sign on every figure, and why (lbl.report.stamp)
     try:
@@ -653,15 +700,17 @@ def _build(work, out, title, rdb_file, rows, drawn, missing, planets=None,
         body.append(stamp.explanation(stamp.SIGN_NAME))
         body.append(r'\vspace{2mm}')
     except Exception as exc:                                  # noqa: BLE001
-        log.warning('the Preliminary sign could not be drawn: {0}'.format(
-            exc))
+        msg = 'the Preliminary sign could not be drawn: {0}'
+        margs = [exc]
+        log.warning(msg.format(*margs))
     # THE VELOCITY SERIES FIRST, before the table: it is what one opens the
     #   report for
     first = [one for one in drawn if one[0] == 'The velocity series']
     if first:
-        body.append(r'\begin{center}\includegraphics[width=\linewidth,'
-                    r'height=0.55\textheight,keepaspectratio]{%s}\end{center}'
-                    % os.path.basename(first[0][1]))
+        body.append(
+            r'\begin{{center}}\includegraphics[width=\linewidth,'
+            r'height=0.55\textheight,keepaspectratio]{{{0}}}'
+            r'\end{{center}}'.format(os.path.basename(first[0][1])))
         drawn = [one for one in drawn if one is not first[0]]
     body += [r'\vspace{2mm}', _table(rows)]
     if planets is not None:
@@ -672,24 +721,25 @@ def _build(work, out, title, rdb_file, rows, drawn, missing, planets=None,
         body.append(_injection_section(injected))
     for name, path in drawn:
         body.append(r'\clearpage')
-        body.append(r'\subsection*{%s}'
-                    % _escape(name[:1].upper() + name[1:]))
-        body.append(r'\begin{center}\includegraphics[width=\linewidth,'
-                    r'height=0.62\textheight,keepaspectratio]{%s}\end{center}'
-                    % os.path.basename(path))
+        body.append(r'\subsection*{{{0}}}'.format(
+            _escape(name[:1].upper() + name[1:])))
+        body.append(
+            r'\begin{{center}}\includegraphics[width=\linewidth,'
+            r'height=0.62\textheight,keepaspectratio]{{{0}}}'
+            r'\end{{center}}'.format(os.path.basename(path)))
     if missing:
         body.append(r'\clearpage')
         body.append(r'\subsection*{What this report does not show}')
         body.append(r'\begin{itemize}')
         for one in missing:
-            body.append(r'\item %s' % _escape(one))
+            body.append(r'\item {0}'.format(_escape(one)))
         body.append(r'\end{itemize}')
     body.append(r'\end{document}')
 
     source = os.path.join(work, 'report.tex')
     with open(source, 'w', encoding='utf-8') as handle:
         handle.write('\n'.join(body))
-    for _ in range(2):          # twice, so the page numbers settle
+    for attempt in range(2):    # twice, so the page numbers settle
         done = subprocess.run(
             [pdflatex, '-interaction=nonstopmode', '-halt-on-error',
              'report.tex'], cwd=work, capture_output=True, text=True)
@@ -705,7 +755,8 @@ def _build(work, out, title, rdb_file, rows, drawn, missing, planets=None,
     return out
 
 
-def _fallback(out, drawn, missing):
+def _fallback(out: str, drawn: List[Tuple[str, str]],
+              missing: List[str]) -> Optional[str]:
     """No LaTeX: bind the figures as they are, so nothing is lost."""
     try:
         from pypdf import PdfWriter
@@ -716,7 +767,7 @@ def _fallback(out, drawn, missing):
             log.warning('no report: neither pdflatex nor pypdf is available')
             return None
     writer = PdfWriter()
-    for _, path in drawn:
+    for name, path in drawn:
         writer.append(path)
     if not drawn:
         return None

@@ -1,3 +1,72 @@
+# v0.69.001 (2026-12-14)
+
+## Major changes
+
+### [LBL] pca2d: two-frame precleaning, before LBL's own steps
+
+A new `lbl.pca2d` package: `lbl_pca2d` fits every exposure of an object as
+a star spectrum in the star's rest frame, plus a few components anchored
+in the star frame and a few anchored in the observer frame (residual
+tellurics, airglow, detector features), and divides the observer-frame
+part out before LBL measures the spectra like any other object. Turned on
+with one key in a wrap's run parameters, `rparams['PCA2D'] = dict(n_star=1,
+n_earth=7)`; without it nothing of `lbl.pca2d` is imported and LBL runs
+exactly as before. Full description, the dict's keys, the passes PCA2D and
+LBL make together (`lbl.pca2d.passes.run`), what it writes to the tree
+and how a correction is kept or redone: [PCA2D.md](doc/PCA2D.md).
+
+### [LBL] report: one PDF at the end of a run
+
+A new `lbl.report` package builds an end-of-run PDF (the sequence, the
+periodogram, the FIP, a Keplerian fit of known or injected planets, the
+activity-line indicators, the telluric quality), driven by the wrap's
+`REPORT` flag. With PCA2D on, the report is one PDF: pca2d's pages
+(delivered against corrected, the river plots, the components) followed
+by LBL's own.
+
+### [LBL] science/activity_lines.py: chromospheric/flare line EWs
+
+`lbl_compute` measures the pseudo-equivalent width of chromospheric/flare
+lines (Schofer et al. 2019), with `FRACVALID`/`FRACLINE` accounting for
+missing pixels, and `lbl_compile` adds the columns to the rdb. The lines
+are `lbl/resources/activity_lines.yaml`.
+
+### [LBL] core/astro.py: nights cut at local noon, not a fixed UT hour
+
+`night_number`/`wrap_longitude`/`observatory_longitude`/`instrument_site`
+helpers: every part of LBL that groups exposures by night (lbl_compile's
+epochs, pca2d's nightly coadds, holdout/null tests) now cuts a night from
+local noon to the next local noon at the instrument's `EARTH_LOCATION`,
+in local mean solar time, instead of a fixed UT hour - a night on Mauna
+Kea is not cut at noon UT.
+
+### [LBL] instruments: ESPaDOnS support added
+
+`lbl/instruments/espadons.py`, selectable as `INSTRUMENT='ESPADONS'`.
+
+### Structural cleanup following the merge (no behaviour change)
+
+- `lbl_wrap.py`'s inline "PCA2D precleaning" block, previously part of
+  `main()`'s per-object loop, is now its own function,
+  `_pca2d_preclean(...)`: the recipe calls it, it does not hold the logic
+  (CLAUDE.md's rule for `lbl/recipes/*.py`). Its PCA2D-domain
+  helpers (the joint fit, the passes, the star frame, LBL's velocities,
+  whether they settled) moved out of `lbl_wrap.py` entirely into a new
+  `lbl.pca2d.passes` (`run`, `joint_fit`, `star_frame`, `settled`,
+  `velocities`, `first_stamp`): the recipe now only calls them, injecting
+  its own step runner (`_lbl_steps`) as a callback so `lbl.pca2d.passes`
+  never imports `lbl.recipes.lbl_wrap`.
+- `ESO_PRODUCT_KEY` and the zero-as-NaN reading of an ESO pipeline's
+  products (NIRPS, HARPS, HARPS-N at the TNG, ESPRESSO) moved out of
+  `lbl.core.io` into a `zeros_as_nan` hook
+  (`lbl.instruments.default.Instrument.zeros_as_nan`, overridden by the
+  new `lbl.instruments.eso.ESOInstrument` mixin): `io.load_fits`/
+  `load_fits_multi` read a file as it is, and the instrument's own
+  loading method decides whether to apply its pipeline's zero-as-NaN
+  convention, rather than that convention running automatically inside
+  the io layer for every instrument.
+
+
 # v0.68.001 (2026-09-23)
 
 ## Major changes

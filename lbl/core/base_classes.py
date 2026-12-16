@@ -90,6 +90,17 @@ class LblNoValidLines(LblException):
         super().__init__(message)
 
 
+class LblPCA2DException(LblException):
+    def __init__(self, message):
+        """
+        Constructor for an LBL PCA2D Exception: a bad configuration, a run
+        with no cube, basis or fit it can use, raised by lbl.pca2d (cube,
+        basis, config, nights, diagnostics, readers, reconstruct, storage,
+        outliers, preprocess, tfits, grids, twoframe, io, archive)
+        """
+        super().__init__(message)
+
+
 class LblCurveFitException(Exception):
     def __init__(self, message: str, x=None, y=None, f=None,
                  p0=None, func=None, error=None):

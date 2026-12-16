@@ -67,10 +67,13 @@ import datetime
 import glob
 import hashlib
 import os
+from typing import Any, Dict, List, Optional
 
 import numpy as np
 from astropy.io import fits
 from astropy.table import Table
+
+from lbl.core.base_classes import LblPCA2DException
 
 from .grids import C_KMS, magic_grid
 
@@ -102,19 +105,19 @@ def kept_folder(data_dir: str, instrument: str, data_source: str) -> str:
 
 
 def kept_folders(data_dir: str, instrument: str = '',
-                 data_source: str = '') -> list:
+                 data_source: str = '') -> List[str]:
     """Every subfolder of DATA_DIR/models: a basis put in any of them is
     kept and found (its INSTRUME and DATASRC cards say which runs it
     fits). In the order a name is looked for: the kept folder of this
     instrument and DATA_SOURCE, then the instrument's other pca2d_
     folders, the other pca2d_ folders, and the rest (template_..., a
     folder of one's own)"""
-    first = kept_folder(data_dir, instrument, data_source) \
-        if instrument and data_source else None
-    mine = 'pca2d_{0}_'.format(str(instrument).upper()) if instrument \
-        else None
+    first = (kept_folder(data_dir, instrument, data_source)
+             if instrument and data_source else None)
+    mine = ('pca2d_{0}_'.format(str(instrument).upper())
+            if instrument else None)
 
-    def rank(path):
+    def rank(path: str) -> int:
         name = os.path.basename(path)
         if path == first:
             return 0
@@ -128,7 +131,7 @@ def kept_folders(data_dir: str, instrument: str = '',
 
 
 def observer_files(data_dir: str, instrument: str = '',
-                   data_source: str = '') -> list:
+                   data_source: str = '') -> List:
     """Every observer basis file of DATA_DIR, the kept ones first:
     [(path, kept)]"""
     found = []
@@ -140,8 +143,8 @@ def observer_files(data_dir: str, instrument: str = '',
     return found
 
 
-def basis_path(name: str, data_dir: str = None, instrument: str = '',
-               data_source: str = '') -> str:
+def basis_path(name: str, data_dir: Optional[str] = None,
+               instrument: str = '', data_source: str = '') -> str:
     """The file of an observer basis: name may be a path, a file name
     (PCA2D_Observer_<output>_<instrument>), or the output name alone
     (<output>, for this instrument). A name is looked for in the
@@ -151,8 +154,9 @@ def basis_path(name: str, data_dir: str = None, instrument: str = '',
     if os.path.exists(name) or name.endswith('.fits') and os.sep in name:
         return os.path.abspath(name)
     if data_dir is None:
-        raise ValueError('basis %r: not a file, and no DATA_DIR to look in'
-                         % name)
+        emsg = 'basis {0!r}: not a file, and no DATA_DIR to look in'
+        eargs = [name]
+        raise LblPCA2DException(emsg.format(*eargs))
     stem = name[:-len('.fits')] if name.endswith('.fits') else name
     if stem.startswith('PCA2D_Observer_'):
         filename = stem + '.fits'
@@ -179,14 +183,16 @@ def keep(name: str, data_dir: str, instrument: str = '') -> str:
     """
     path = basis_path(name, data_dir, instrument)
     if not os.path.exists(path):
-        raise FileNotFoundError('no observer basis %s (%s)' % (name, path))
+        emsg = 'no observer basis {0} ({1})'.format(name, path)
+        raise FileNotFoundError(emsg)
     head = fits.getheader(path)
     inst = str(head.get('INSTRUME', '') or '').strip()
     source = str(head.get('DATASRC', '') or '').strip()
     if not inst or not source:
-        raise ValueError('basis %s does not say which INSTRUMENT and'
-                         ' DATA_SOURCE it was made from (INSTRUME, DATASRC):'
-                         ' it cannot be filed' % path)
+        emsg = ('basis {0} does not say which INSTRUMENT and DATA_SOURCE it '
+                'was made from (INSTRUME, DATASRC): it cannot be filed')
+        eargs = [path]
+        raise LblPCA2DException(emsg.format(*eargs))
     folder = kept_folder(data_dir, inst, source)
     out = os.path.join(folder, os.path.basename(path))
     if os.path.abspath(path) == os.path.abspath(out):
@@ -196,8 +202,9 @@ def keep(name: str, data_dir: str, instrument: str = '') -> str:
     return out
 
 
-def write_inputs(cube: str, outdir: str, directories=None,
-                 extensions=None):
+def write_inputs(cube: str, outdir: str,
+                 directories: Optional[List[str]] = None,
+                 extensions: Optional[Dict] = None) -> Optional[str]:
     """
     The input exposures of a fit, one row each, into <outdir>/INPUTS_FILE:
     filename, the cube row it went into (row), bjd, snr (the median of
@@ -220,34 +227,36 @@ def write_inputs(cube: str, outdir: str, directories=None,
     nan = np.full(len(meta), np.nan)
     if os.path.exists(members):
         table = Table.read(members, format='ascii.csv')
-        names = [os.path.basename(str(f)) for f in table['filename']]
-        rows = [os.path.basename(str(r)) for r in table['row']]
+        names = [os.path.basename(str(file_name))
+                 for file_name in table['filename']]
+        rows = [os.path.basename(str(row_id)) for row_id in table['row']]
         bjd = np.asarray(table['bjd'], dtype=float)
         snr, band = (np.asarray(table[key], dtype=float)
                      if key in table.colnames else np.full(len(table), np.nan)
                      for key in ('snr', 'snr_band'))
     else:
         # one row per exposure, its parity rows sharing the file
-        files = [os.path.basename(str(f)) for f in meta['filename']]
+        files = [os.path.basename(str(file_name))
+                 for file_name in meta['filename']]
         first, seen = [], set()
-        for k, name in enumerate(files):
+        for index, name in enumerate(files):
             if name not in seen:
                 seen.add(name)
-                first.append(k)
-        names = rows = [files[k] for k in first]
-        bjd = np.asarray(meta['bjd'], dtype=float)[first] \
-            if 'bjd' in meta.colnames else nan[first]
+                first.append(index)
+        names = rows = [files[index] for index in first]
+        bjd = (np.asarray(meta['bjd'], dtype=float)[first]
+              if 'bjd' in meta.colnames else nan[first])
         snr, band = (np.asarray(meta[key], dtype=float)[first]
                      if key in meta.colnames else nan[first]
                      for key in ('snr_orders', 'snr_band'))
     if not names:
         return None
     snr = np.array(snr, dtype=float)
-    for k in np.flatnonzero(~np.isfinite(snr)):
+    for missing_it in np.flatnonzero(~np.isfinite(snr)):
         for folder in directories or []:
-            path = os.path.join(folder, names[k])
+            path = os.path.join(folder, names[missing_it])
             if os.path.exists(path):
-                snr[k] = tfits.header_snr(path, extensions)
+                snr[missing_it] = tfits.header_snr(path, extensions)
                 break
     out = os.path.join(outdir, INPUTS_FILE)
     Table(dict(filename=names, row=rows, bjd=bjd, snr=snr,
@@ -264,8 +273,9 @@ def basis_id(grid: np.ndarray, components: np.ndarray) -> str:
     return digest.hexdigest()[:12]
 
 
-def add_inputs(path: str, cube: str, directories=None,
-               extensions=None) -> int:
+def add_inputs(path: str, cube: str,
+               directories: Optional[List[str]] = None,
+               extensions: Optional[Dict] = None) -> int:
     """
     Give a basis saved before it kept them (observer or star file) its
     input exposures and their SNR: INPUTS, SNRMED... in its header and, for
@@ -290,24 +300,27 @@ def add_inputs(path: str, cube: str, directories=None,
         table = Table.read(listed, format='ascii.csv')
     with fits.open(path) as hdul:
         hdus = [hdu.copy() for hdu in hdul if hdu.name != 'INPUTS']
-    amplitudes = Table(next(h for h in hdus if h.name == 'AMPLITUDES').data)
-    rows = [os.path.basename(str(f)) for f in amplitudes['filename']]
+    amplitudes = Table(
+        next(hdu for hdu in hdus if hdu.name == 'AMPLITUDES').data)
+    rows = [os.path.basename(str(file_name))
+            for file_name in amplitudes['filename']]
     if 'object' in amplitudes.colnames:
-        star_of = dict(zip(rows, [str(o) for o in amplitudes['object']]))
+        star_of = dict(zip(rows, [str(obj) for obj in
+                                  amplitudes['object']]))
     else:
         star_of = dict.fromkeys(rows, str(hdus[0].header.get('OBJECT', '')))
     # a star's file keeps its own exposures only (a joint cube has all)
-    mine = np.array([os.path.basename(str(r)) in star_of
-                     for r in table['row']], dtype=bool)
+    mine = np.array([os.path.basename(str(row_id)) in star_of
+                     for row_id in table['row']], dtype=bool)
     if 'object' not in amplitudes.colnames:
         table = table[mine]
     inputs = _inputs_table(table, star_of, dict.fromkeys(rows, True))
     _snr_cards(hdus[0].header, inputs)
-    for k, hdu in enumerate(hdus):
+    for index, hdu in enumerate(hdus):
         if hdu.name == 'TRAINING':
             training = Table(hdu.data)
             _star_snr(training, inputs)
-            hdus[k] = fits.BinTableHDU(training, name='TRAINING')
+            hdus[index] = fits.BinTableHDU(training, name='TRAINING')
     hdus.append(fits.BinTableHDU(inputs, name='INPUTS'))
     tmp = path + '.inputs.tmp'
     fits.HDUList(hdus).writeto(tmp, overwrite=True)
@@ -315,21 +328,24 @@ def add_inputs(path: str, cube: str, directories=None,
     return int(np.sum(np.asarray(inputs['used'])))
 
 
-def _inputs_table(listed: Table, star_of: dict, used_of: dict) -> Table:
+def _inputs_table(listed: Table, star_of: Dict, used_of: Dict) -> Table:
     """INPUTS from a list of input exposures (write_inputs) and their rows'
     star and use: object, filename, row, bjd, snr, snr_band, used"""
-    rows = [os.path.basename(str(r)) for r in listed['row']]
+    rows = [os.path.basename(str(row_id)) for row_id in listed['row']]
     return Table(dict(
-        object=[star_of.get(r, '') for r in rows],
-        filename=[os.path.basename(str(f)) for f in listed['filename']],
+        object=[star_of.get(row_id, '') for row_id in rows],
+        filename=[os.path.basename(str(file_name))
+                  for file_name in listed['filename']],
         row=rows,
         bjd=np.asarray(listed['bjd'], dtype=float),
         snr=np.asarray(listed['snr'], dtype=float),
         snr_band=np.asarray(listed['snr_band'], dtype=float),
-        used=np.array([used_of.get(r, False) for r in rows], dtype=bool)))
+        used=np.array([used_of.get(row_id, False) for row_id in rows],
+                      dtype=bool)))
 
 
-def _fit_inputs(run_dir: str, fit, star: np.ndarray, keep: np.ndarray):
+def _fit_inputs(run_dir: str, fit: Any, star: np.ndarray,
+                keep: np.ndarray) -> Optional[Table]:
     """A fit's input exposures (INPUTS_FILE in its folder), each with the
     star of its row and whether that row was fitted; None when the fit did
     not list them (one made before 2026-11-25)"""
@@ -337,15 +353,16 @@ def _fit_inputs(run_dir: str, fit, star: np.ndarray, keep: np.ndarray):
     if not os.path.exists(listed):
         return None
     star_of, used_of = dict(), dict()
-    for name, obj, ok in zip(np.asarray(fit['filename']), star, keep):
+    for name, obj, is_fitted in zip(np.asarray(fit['filename']), star,
+                                    keep):
         name = os.path.basename(str(name))
         star_of.setdefault(name, str(obj))
-        used_of[name] = used_of.get(name, False) or bool(ok)
+        used_of[name] = used_of.get(name, False) or bool(is_fitted)
     return _inputs_table(Table.read(listed, format='ascii.csv'), star_of,
                          used_of)
 
 
-def _used_snr(inputs) -> np.ndarray:
+def _used_snr(inputs: Optional[Table]) -> np.ndarray:
     """The finite SNR of the input exposures whose row was fitted"""
     if inputs is None or not len(inputs):
         return np.array([])
@@ -354,7 +371,7 @@ def _used_snr(inputs) -> np.ndarray:
     return snr[np.isfinite(snr)]
 
 
-def _snr_cards(header, inputs) -> None:
+def _snr_cards(header: Any, inputs: Optional[Table]) -> None:
     """SNRMED, SNRP16, SNRP84, SNRN: the SNR of the fitted input exposures,
     into a basis' header (none when it is not known)"""
     for key in ('SNRMED', 'SNRP16', 'SNRP84', 'SNRN'):
@@ -369,7 +386,7 @@ def _snr_cards(header, inputs) -> None:
     header['SNRN'] = (int(snr.size), 'input exposures with an SNR')
 
 
-def _star_snr(training: Table, inputs) -> None:
+def _star_snr(training: Table, inputs: Optional[Table]) -> None:
     """Each training star's SNR, into TRAINING: snr (the median of its
     fitted input exposures'), snr_p16, snr_p84, nexp (its input exposures);
     NaN and 0 when not known"""
@@ -390,8 +407,8 @@ def _star_snr(training: Table, inputs) -> None:
     training['nexp'] = count
 
 
-def save(run_dir: str, name: str, data_dir: str, objects: list,
-         instrument: str = '', config: dict = None,
+def save(run_dir: str, name: str, data_dir: str, objects: List[str],
+         instrument: str = '', config: Optional[Dict] = None,
          data_source: str = '') -> str:
     """
     Save the observer-frame basis of a finished fit
@@ -421,12 +438,12 @@ def save(run_dir: str, name: str, data_dir: str, objects: list,
     parity = np.asarray(fit['parity'], dtype=int)
     # the star of each row: a joint fit has two parity groups per star
     member = parity // 2 if len(objects) > 1 else np.zeros_like(parity)
-    star = np.array([objects[m] if m < len(objects) else '?'
-                     for m in member])
+    star = np.array([objects[member_index] if member_index < len(objects)
+                     else '?' for member_index in member])
     # one row per exposure (the parity rows share their amplitudes)
     first = np.ones(len(parity), dtype=bool)
-    first[1:] = np.asarray(fit['filename'])[1:] != \
-        np.asarray(fit['filename'])[:-1]
+    first[1:] = (np.asarray(fit['filename'])[1:] !=
+                np.asarray(fit['filename'])[:-1])
     rows = first & keep
     mjd = bjd - 2400000.5
     ident = basis_id(grid, components)
@@ -437,7 +454,8 @@ def save(run_dir: str, name: str, data_dir: str, objects: list,
              ('BASISID', ident, 'hash of the grid and the components'),
              ('INSTRUME', instrument, 'LBL instrument of the training data'),
              ('DATASRC', data_source, 'LBL DATA_SOURCE of the training data'),
-             ('INFORMAT', head.get('INFORMAT', ''), 'input format of the cube'),
+             ('INFORMAT', head.get('INFORMAT', ''),
+              'input format of the cube'),
              ('CONTENT', head.get('CONTENT', ''), 'space of the components'),
              ('NEARTH', n_earth, 'observer-frame components'),
              ('NSTAR', int(fit['P'].shape[0]), 'star components of the fit'),
@@ -463,7 +481,7 @@ def save(run_dir: str, name: str, data_dir: str, objects: list,
             continue
         primary[key] = (value, comment)
     for index, obj in enumerate(objects):
-        primary['OBJ%d' % (index + 1)] = (obj, 'training star')
+        primary['OBJ{0}'.format(index + 1)] = (obj, 'training star')
 
     power = np.asarray(fit['power_earth'], dtype=float)
     variance = Table(dict(component=np.arange(1, n_earth + 1), power=power,
@@ -491,9 +509,10 @@ def save(run_dir: str, name: str, data_dir: str, objects: list,
             column = str(label).replace(' ', '_').replace('.', '')
             if column not in amplitudes.colnames:
                 amplitudes[column] = np.asarray(values, dtype=float)[rows]
-    b = np.asarray(fit['b'], dtype=float)
+    component_amplitudes = np.asarray(fit['b'], dtype=float)
     for index in range(n_earth):
-        amplitudes['b%d' % (index + 1)] = b[rows, index]
+        amplitudes['b{0}'.format(index + 1)] = (
+            component_amplitudes[rows, index])
     # THE INPUT EXPOSURES (INPUTS_FILE, write_inputs): each one's SNR, what
     #   a run's SNR is matched against, each star's in TRAINING
     inputs = _fit_inputs(run_dir, fit, star, keep)
@@ -525,7 +544,7 @@ class Basis:
     .name, .training (Table), .amplitudes (Table), .inputs (Table, None for
     a basis saved before it was kept)"""
 
-    def __init__(self, path: str):
+    def __init__(self, path: str) -> None:
         self.path = path
         with fits.open(path) as hdul:
             self.header = hdul[0].header.copy()
@@ -544,15 +563,17 @@ class Basis:
 
     def describe(self) -> str:
         """One line: name, id, components, stars and dates"""
-        return ('%s (%s): %d observer components, trained on %d stars (%s),'
-                ' MJD %.0f to %.0f' % (
-                    self.name, self.ident, self.n_earth,
-                    self.header.get('NOBJ', 0),
-                    ', '.join(str(o) for o in self.training['object']),
-                    self.header.get('MJDMIN', np.nan),
-                    self.header.get('MJDMAX', np.nan)))
+        msg = ('{0} ({1}): {2} observer components, trained on {3} stars'
+               ' ({4}), MJD {5:.0f} to {6:.0f}')
+        margs = [self.name, self.ident, self.n_earth,
+                 self.header.get('NOBJ', 0), ', '.join(str(obj) for obj in
+                 self.training['object']),
+                 self.header.get('MJDMIN', np.nan),
+                 self.header.get('MJDMAX', np.nan)]
+        return msg.format(*margs)
 
-    def on_grid(self, grid: np.ndarray, n_earth: int = None) -> np.ndarray:
+    def on_grid(self, grid: np.ndarray,
+               n_earth: Optional[int] = None) -> np.ndarray:
         """
         The first n_earth components, after checking that the cube is on the
         basis' grid (same samples, same wavelengths)
@@ -564,11 +585,13 @@ class Basis:
         """
         n_earth = self.n_earth if n_earth is None else int(n_earth)
         if n_earth > self.n_earth:
-            raise ValueError('%d observer components asked of basis %s, which'
-                             ' has %d' % (n_earth, self.name, self.n_earth))
+            emsg = ('{0} observer components asked of basis {1}, which'
+                    ' has {2}')
+            eargs = [n_earth, self.name, self.n_earth]
+            raise LblPCA2DException(emsg.format(*eargs))
         problem = self.grid_problem(grid)
         if problem:
-            raise ValueError(problem)
+            raise LblPCA2DException(problem)
         return self.components[:n_earth].copy()
 
     def grid_problem(self, grid: np.ndarray) -> str:
@@ -595,8 +618,8 @@ class Basis:
         #   number when both grids are cut from the same log-uniform comb
         offset = np.log(grid[0] / self.grid[0]) / step_there
         if not np.isclose(step_here, step_there, rtol=1e-9, atol=0):
-            what = ('the step: %.6f km/s per sample here, %.6f km/s in the'
-                    ' basis (domain.dv)' % (dv_here, dv_there))
+            what = ('the step: {0:.6f} km/s per sample here, {1:.6f} km/s'
+                    ' in the basis (domain.dv)'.format(dv_here, dv_there))
         elif abs(offset - np.round(offset)) > 1e-6:
             what = ('the anchor: the same step, but the two grids sample'
                     ' other wavelengths (domain.wave0)')
@@ -605,39 +628,42 @@ class Basis:
                     ' the step and the anchor are the same')
             missing = []
             if grid[0] < self.grid[0] * (1 - 1e-12):
-                missing.append('%.4f to %.4f nm' % (grid[0], self.grid[0]))
+                missing.append('{0:.4f} to {1:.4f} nm'.format(
+                    grid[0], self.grid[0]))
             if grid[-1] > self.grid[-1] * (1 + 1e-12):
-                missing.append('%.4f to %.4f nm' % (self.grid[-1], grid[-1]))
+                missing.append('{0:.4f} to {1:.4f} nm'.format(
+                    self.grid[-1], grid[-1]))
             if missing:
-                what += ('; the basis has no components from %s, which this'
-                         ' run covers' % ' and from '.join(missing))
-        objects = ', '.join(sorted(set(str(o) for o in
+                what += ('; the basis has no components from {0}, which this'
+                         ' run covers'.format(' and from '.join(missing)))
+        objects = ', '.join(sorted(set(str(obj) for obj in
                                        self.training['object']))) or '?'
         lines = [
-            'THE OBSERVER BASIS %s IS NOT ON THE GRID OF THIS RUN: THE BASIS'
-            ' MUST BE REBUILT.' % self.name,
-            '    this run : %d samples, %.4f to %.4f nm, %.6f km/s per sample'
-            % (grid.size, grid[0], grid[-1], dv_here),
-            '    the basis: %d samples, %.4f to %.4f nm, %.6f km/s per sample'
-            ' (%s, saved %s)' % (self.grid.size, self.grid[0], self.grid[-1],
-                                 dv_there, self.path,
-                                 self.header.get('DATE', '?')),
-            '    what differs: %s.' % what,
+            f'THE OBSERVER BASIS {self.name} IS NOT ON THE GRID OF THIS RUN: '
+            f'THE BASIS MUST BE REBUILT.',
+            f'    this run : {grid.size} samples, {grid[0]:.4f} to '
+            f'{grid[-1]:.4f} nm, {dv_here:.6f} km/s per sample',
+            f'    the basis: {self.grid.size} samples, {self.grid[0]:.4f} to '
+            f'{self.grid[-1]:.4f} nm, {dv_there:.6f}'
+            f' km/s per sample ({self.path}, '
+            f'saved {self.header.get("DATE", "?")})',
+            f'    what differs: {what}.',
             '    why: the basis was saved with other PCA2D domain settings'
             ' than this run\'s: by an older LBL (whose PCA2D domain was not'
             ' yet the wavemin and wavemax of the instrument\'s class), or'
             ' with another domain.dv, wave0, wave_min or wave_max.',
             '    what to do: REBUILD THE BASIS ON THIS GRID, with this LBL and'
             ' this run\'s domain settings: run again the joint PCA2D fit that'
-            ' made it (PCA2D output_name=%r, on %s), then this run. Nothing'
-            ' else will do: the components of a basis are not re-sampled onto'
-            ' another grid, which would change them.' % (self.name, objects)]
+            f' made it (PCA2D output_name={self.name!r}, on {objects}), '
+            f'then this run.'
+            ' Nothing else will do: the components of a basis are not'
+            ' re-sampled onto another grid, which would change them.']
         return '\n'.join(lines)
 
-    def check_domain(self, domain: dict) -> bool:
+    def check_domain(self, domain: Dict) -> bool:
         """
         The check on_grid makes at the fit, made before anything runs: stop
-        (ValueError, with the text of grid_problem) when a run of these
+        (LblPCA2DException, with the text of grid_problem) when a run of these
         domain settings would make its cube on another grid than the
         basis'. The grid is known in advance only when it is the magic grid
         of a given dv: when dv is measured from the spectra (domain.smart_dv)
@@ -649,8 +675,8 @@ class Basis:
 
         :return: bool, True when checked, False when it is left to the fit
         """
-        if domain.get('smart_dv') or \
-                domain.get('grid_source', 'magic') != 'magic':
+        if (domain.get('smart_dv') or
+                domain.get('grid_source', 'magic') != 'magic'):
             return False
         keys = ('wave0', 'dv', 'wave_min', 'wave_max')
         if any(domain.get(key) is None for key in keys):
@@ -659,11 +685,11 @@ class Basis:
                           domain['wave_max'])
         problem = self.grid_problem(grid)
         if problem:
-            raise ValueError(problem)
+            raise LblPCA2DException(problem)
         return True
 
     def check_compatible(self, instrument: str, data_source: str,
-                         others: str = ''):
+                         others: str = '') -> None:
         """
         Stop, with everything needed to understand why and what to do, when
         the basis was made with another instrument's spectra or from
@@ -689,44 +715,45 @@ class Basis:
             problems.append('the basis does not say which INSTRUMENT it was'
                             ' made with (no INSTRUME card)')
         elif made_inst.upper() != run_inst.upper():
-            problems.append('INSTRUMENT differs: the basis was made with %s'
-                            ' spectra, this run is %s' % (made_inst,
-                                                          run_inst))
+            problems.append('INSTRUMENT differs: the basis was made with {0}'
+                            ' spectra, this run is {1}'
+                            ''.format(made_inst, run_inst))
         if not made_src:
             problems.append('the basis does not say which DATA_SOURCE it was'
                             ' made from (no DATASRC card)')
         elif made_src.upper() != run_src.upper():
-            problems.append('DATA_SOURCE differs: the basis was made from %s'
-                            ' spectra, this run reads %s spectra'
-                            % (made_src, run_src))
+            problems.append('DATA_SOURCE differs: the basis was made from {0}'
+                            ' spectra, this run reads {1} spectra'
+                            ''.format(made_src, run_src))
         if not problems:
             return
-        training = ', '.join(str(o) for o in self.training['object'])
-        lines = ['observer basis %s cannot be used for this run:' % self.name]
-        lines += ['  - %s' % problem for problem in problems]
+        training = ', '.join(str(obj) for obj in self.training['object'])
+        lines = ['observer basis {0} cannot be used for this run:'
+                 ''.format(self.name)]
+        lines += ['  - {0}'.format(problem) for problem in problems]
         lines += ['',
-                  '  basis   %s' % self.path,
-                  '          INSTRUMENT %s, DATA_SOURCE %s; trained on %s'
-                  ' (MJD %.0f to %.0f), %s observer components, BASISID %s'
-                  % (made_inst or '?', made_src or '?', training or '?',
-                     float(self.header.get('MJDMIN', np.nan)),
-                     float(self.header.get('MJDMAX', np.nan)),
-                     self.n_earth, self.ident),
-                  '  run     INSTRUMENT %s, DATA_SOURCE %s'
-                  % (run_inst or '?', run_src or '?'),
+                  f'  basis   {self.path}',
+                  f'          INSTRUMENT {made_inst or "?"}, '
+                  f'DATA_SOURCE {made_src or "?"}; '
+                  f'trained on {training or "?"} '
+                  f'(MJD {float(self.header.get("MJDMIN", np.nan)):.0f} '
+                  f'to {float(self.header.get("MJDMAX", np.nan)):.0f}), '
+                  f'{self.n_earth} observer components, BASISID {self.ident}',
+                  f'  run     INSTRUMENT {run_inst or "?"}, '
+                  f'DATA_SOURCE {run_src or "?"}',
                   '',
                   '  Why: each instrument and each pipeline leaves its own'
                   ' residuals in the observer\'s frame (telluric correction,'
                   ' OH subtraction, blaze, wavelength solution); a basis'
                   ' learned on one describes the other wrongly, and nothing'
                   ' would fail to say so.',
-                  '  What to do: train a basis on %s %s spectra (PCA2D'
+                  '  What to do: train a basis on '
+                  f'{run_inst or "?"} {run_src or "?"} spectra (PCA2D'
                   ' output_name=..., stars whose BERV sweeps), or give'
-                  ' input_name a basis made from them.' % (run_inst or '?',
-                                                           run_src or '?')]
+                  ' input_name a basis made from them.']
         if others:
             lines += ['  ' + others]
-        raise ValueError('\n'.join(lines))
+        raise LblPCA2DException('\n'.join(lines))
 
     def check_dates(self, mjd: np.ndarray, margin: float = 60.0) -> int:
         """How many of these dates fall more than margin days outside the
@@ -741,39 +768,44 @@ def compatible_bases(data_dir: str, instrument: str, data_source: str) -> str:
     """The observer bases of DATA_DIR made with this instrument from this
     DATA_SOURCE, kept or in pca2d/components, as a sentence (for
     check_compatible)"""
-    folders = 'the subfolders of %s or %s' % (os.path.join(data_dir, KEPT),
-                                            os.path.join(data_dir, FOLDER))
+    folders = 'the subfolders of {0} or {1}'.format(
+        os.path.join(data_dir, KEPT), os.path.join(data_dir, FOLDER))
     names = []
     for path, kept in observer_files(data_dir, instrument, data_source):
         try:
             head = fits.getheader(path)
         except Exception:                                 # noqa: BLE001
             continue
-        if str(head.get('INSTRUME', '')).upper() == str(instrument).upper() \
-                and str(head.get('DATASRC', '')).upper() == \
-                str(data_source).upper():
+        if (str(head.get('INSTRUME', '')).upper() == str(instrument).upper()
+                and str(head.get('DATASRC', '')).upper() ==
+                str(data_source).upper()):
             name = str(head.get('BASISNAM', os.path.basename(path)))
             names.append(name + (' (kept)' if kept else ''))
     if not names:
-        return ('There is no %s %s basis in %s yet.'
-                % (instrument, data_source, folders))
-    return ('%s %s bases in %s: %s.' % (instrument, data_source, folders,
-                                        ', '.join(names)))
+        msg = 'There is no {0} {1} basis in {2} yet.'
+        margs = [instrument, data_source, folders]
+        return msg.format(*margs)
+    msg = '{0} {1} bases in {2}: {3}.'
+    margs = [instrument, data_source, folders, ', '.join(names)]
+    return msg.format(*margs)
 
 
-def load(name: str, data_dir: str = None, instrument: str = '',
+def load(name: str, data_dir: Optional[str] = None, instrument: str = '',
          data_source: str = '') -> Basis:
     """A saved observer basis, by label (the instrument's, kept in
     DATA_DIR/models/pca2d_<INSTRUMENT>_<DATA_SOURCE> or in DATA_DIR/pca2d/
     components), file name or path"""
     path = basis_path(name, data_dir, instrument, data_source)
     if not os.path.exists(path):
-        raise FileNotFoundError('no observer basis %s (%s)' % (name, path))
+        emsg = 'no observer basis {0} ({1})'
+        eargs = [name, path]
+        raise FileNotFoundError(emsg.format(*eargs))
     return Basis(path)
 
 
-def save_stars(run_dir: str, data_dir: str, objects: list,
-               instrument: str = '', name: str = None) -> list:
+def save_stars(run_dir: str, data_dir: str, objects: List[str],
+               instrument: str = '',
+               name: Optional[str] = None) -> List[str]:
     """
     Save each star's part of a finished fit, one file per star:
     PCA2D_Star_<object>[_<name>]_<instrument>.fits
@@ -808,8 +840,8 @@ def save_stars(run_dir: str, data_dir: str, objects: list,
     filename = np.asarray(fit['filename'])
     first = np.ones(len(parity), dtype=bool)
     first[1:] = filename[1:] != filename[:-1]
-    star = np.array([objects[m] if m < len(objects) else '?'
-                     for m in member])
+    star = np.array([objects[member_index] if member_index < len(objects)
+                     else '?' for member_index in member])
     # the input exposures and their SNR (INPUTS), each star its own
     inputs = _fit_inputs(run_dir, fit, star, keep)
     written = []
@@ -849,9 +881,10 @@ def save_stars(run_dir: str, data_dir: str, objects: list,
         amplitudes = Table(dict(filename=filename[rows],
                                 bjd=np.asarray(fit['bjd'])[rows],
                                 berv=np.asarray(fit['berv'])[rows]))
-        a = np.asarray(fit['a'], dtype=float)
-        for comp in range(a.shape[1]):
-            amplitudes['a%d' % (comp + 1)] = a[rows, comp]
+        star_amplitudes = np.asarray(fit['a'], dtype=float)
+        for comp in range(star_amplitudes.shape[1]):
+            amplitudes['a{0}'.format(comp + 1)] = (
+                star_amplitudes[rows, comp])
         label = obj if not name else '{0}_{1}'.format(obj, name)
         out = component_file('star', label, instrument, data_dir)
         os.makedirs(os.path.dirname(out), exist_ok=True)

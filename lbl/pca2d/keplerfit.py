@@ -31,7 +31,7 @@ Created on 2026-11-12
 """
 from __future__ import annotations
 
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -50,7 +50,7 @@ E_SIGMA = 0.3
 STARTS = ((0.0, 0.0), (0.3, 0.0), (0.0, 0.3), (-0.3, 0.0), (0.0, -0.3))
 
 
-def solve_kepler(mean, ecc: float) -> np.ndarray:
+def solve_kepler(mean: np.ndarray, ecc: float) -> np.ndarray:
     """E such that E - e sin E = M (Newton, vectorised)"""
     mean = np.asarray(mean, float)
     if ecc <= 0:
@@ -65,8 +65,8 @@ def solve_kepler(mean, ecc: float) -> np.ndarray:
     return ecc_anom
 
 
-def keplerian(t, period: float, amp: float, ecosw: float, esinw: float,
-              lam: float, t_ref: float) -> np.ndarray:
+def keplerian(t: np.ndarray, period: float, amp: float, ecosw: float,
+              esinw: float, lam: float, t_ref: float) -> np.ndarray:
     """The star's velocity [m/s] from one planet: K [cos(nu + omega)
     + e cos omega], with lam the mean longitude at t_ref (e = 0 gives
     K cos(lam + 2 pi (t - t_ref) / P))"""
@@ -85,31 +85,32 @@ def keplerian(t, period: float, amp: float, ecosw: float, esinw: float,
     return amp * (np.cos(true + omega) + ecc * np.cos(omega))
 
 
-def _lnl(resid, err, jitter: float) -> float:
+def _lnl(resid: np.ndarray, err: np.ndarray, jitter: float) -> float:
     """ln L of residuals with error bars and a jitter (the 2 pi left out,
     as bervbias counts it)"""
     var = err ** 2 + jitter ** 2
     return -0.5 * float(np.sum(resid ** 2 / var + np.log(var)))
 
 
-def _best_jitter(resid, err) -> float:
+def _best_jitter(resid: np.ndarray, err: np.ndarray) -> float:
     """The jitter that maximises ln L of these residuals"""
     from scipy.optimize import minimize_scalar
     found = minimize_scalar(lambda lj: -_lnl(resid, err, np.exp(lj)),
                             bounds=(np.log(JITTER_MIN), np.log(JITTER_MAX)),
-                            method="bounded", options={"xatol": 1e-5})
+                            method='bounded', options={'xatol': 1e-5})
     # the bounded search can miss a maximum at its edge: both tried
     return max((float(np.exp(found.x)), JITTER_MIN, JITTER_MAX),
                key=lambda j: _lnl(resid, err, j))
 
 
-def _linear(design, v, err):
+def _linear(design: np.ndarray, v: np.ndarray,
+           err: np.ndarray) -> Tuple[np.ndarray, np.ndarray, float, float]:
     """(coefficients, their covariance, jitter, ln L) of a linear model, the
     jitter free: the weighted least squares at each jitter, and the jitter
     that does best"""
     from scipy.optimize import minimize_scalar
 
-    def solve(jitter):
+    def solve(jitter: float) -> Tuple[np.ndarray, np.ndarray]:
         root = 1.0 / np.sqrt(err ** 2 + jitter ** 2)
         coef, *_ = np.linalg.lstsq(design * root[:, None], v * root,
                                    rcond=None)
@@ -118,7 +119,7 @@ def _linear(design, v, err):
     found = minimize_scalar(lambda lj: -_lnl(solve(np.exp(lj))[1], err,
                                              np.exp(lj)),
                             bounds=(np.log(JITTER_MIN), np.log(JITTER_MAX)),
-                            method="bounded", options={"xatol": 1e-5})
+                            method='bounded', options={'xatol': 1e-5})
     jitter = max((float(np.exp(found.x)), JITTER_MIN, JITTER_MAX),
                  key=lambda j: _lnl(solve(j)[1], err, j))
     coef, resid = solve(jitter)
@@ -127,13 +128,14 @@ def _linear(design, v, err):
     return coef, cov, jitter, _lnl(resid, err, jitter)
 
 
-def _clean(t, v, err):
+def _clean(t: np.ndarray, v: np.ndarray,
+          err: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     t, v, err = (np.asarray(x, float) for x in (t, v, err))
     keep = np.isfinite(t) & np.isfinite(v) & np.isfinite(err) & (err > 0)
     return t[keep], v[keep], err[keep]
 
 
-def _base(t, t_ref, drift):
+def _base(t: np.ndarray, t_ref: float, drift: bool) -> np.ndarray:
     cols = [np.ones_like(t)]
     if drift:
         # in years about the middle: a slope in m/s per year
@@ -141,11 +143,12 @@ def _base(t, t_ref, drift):
     return np.column_stack(cols)
 
 
-def _angles(t, periods, t_ref):
+def _angles(t: np.ndarray, periods: Sequence[float],
+           t_ref: float) -> List[np.ndarray]:
     return [2.0 * np.pi * (t - t_ref) / float(p) for p in periods]
 
 
-def _bic(lnl, n_par, n):
+def _bic(lnl: float, n_par: int, n: int) -> float:
     return float(n_par * np.log(n) - 2.0 * lnl)
 
 
@@ -153,7 +156,8 @@ class Fit:
     """One fit: its planets (period, K, e, omega... with their errors),
     offset, slope, jitter, ln L, BIC, and the velocities it models"""
 
-    def __init__(self, kind, periods, t_ref, drift, n):
+    def __init__(self, kind: str, periods: Sequence[float], t_ref: float,
+                drift: bool, n: int) -> None:
         self.kind = kind
         self.periods = [float(p) for p in periods]
         self.t_ref = float(t_ref)
@@ -170,38 +174,39 @@ class Fit:
     def bic(self) -> float:
         return _bic(self.lnl, self.n_par, self.n)
 
-    def planet(self, index: int, t) -> np.ndarray:
+    def planet(self, index: int, t: np.ndarray) -> np.ndarray:
         """Planet `index`'s velocity at t [m/s]"""
         p = self.planets[index]
-        return keplerian(t, p["period"], p["k"], p["ecosw"], p["esinw"],
-                         p["lam"], self.t_ref)
+        return keplerian(t, p['period'], p['k'], p['ecosw'], p['esinw'],
+                         p['lam'], self.t_ref)
 
-    def trend(self, t) -> np.ndarray:
+    def trend(self, t: np.ndarray) -> np.ndarray:
         """The offset and the straight line at t [m/s]"""
         t = np.asarray(t, float)
         return self.offset + self.slope * (t - self.t_ref) / 365.25
 
-    def model(self, t) -> np.ndarray:
+    def model(self, t: np.ndarray) -> np.ndarray:
         """Everything at t [m/s]: the trend and every planet"""
         out = self.trend(t)
         for index in range(len(self.planets)):
             out = out + self.planet(index, t)
         return out
 
-    def others(self, index: int, t) -> np.ndarray:
+    def others(self, index: int, t: np.ndarray) -> np.ndarray:
         """The model less planet `index`: what is taken out of the data to
         show that planet alone"""
         return self.model(t) - self.planet(index, t)
 
 
-def circular(t, v, err, periods, drift: bool, t_ref: float) -> Fit:
+def circular(t: np.ndarray, v: np.ndarray, err: np.ndarray,
+            periods: Sequence[float], drift: bool, t_ref: float) -> Fit:
     """The circular orbits of every planet at once: linear, solved exactly"""
     angles = _angles(t, periods, t_ref)
     design = np.column_stack([_base(t, t_ref, drift)]
                              + [np.column_stack([np.cos(a), np.sin(a)])
                                 for a in angles])
     coef, cov, jitter, lnl = _linear(design, v, err)
-    out = Fit("circular", periods, t_ref, drift, len(t))
+    out = Fit('circular', periods, t_ref, drift, len(t))
     nb = 2 if drift else 1
     out.offset = float(coef[0])
     out.slope = float(coef[1]) if drift else 0.0
@@ -222,7 +227,8 @@ def circular(t, v, err, periods, drift: bool, t_ref: float) -> Fit:
     return out
 
 
-def _unpack(x, eccentric, drift):
+def _unpack(x: np.ndarray, eccentric: Sequence[bool], drift: bool
+           ) -> Tuple[float, float, List[Tuple[float, float, float, float]]]:
     offset, pos = x[0], 1
     slope = 0.0
     if drift:
@@ -239,7 +245,8 @@ def _unpack(x, eccentric, drift):
     return offset, slope, planets
 
 
-def _prior(x, eccentric, drift):
+def _prior(x: np.ndarray, eccentric: Sequence[bool],
+          drift: bool) -> np.ndarray:
     """The terms E_SIGMA adds to the least squares: e cos omega / E_SIGMA
     and e sin omega / E_SIGMA of each eccentric planet (none without it)"""
     if not E_SIGMA:
@@ -250,7 +257,8 @@ def _prior(x, eccentric, drift):
                      for value in (ecosw, esinw)], float)
 
 
-def _model(x, t, periods, eccentric, drift, t_ref):
+def _model(x: np.ndarray, t: np.ndarray, periods: Sequence[float],
+          eccentric: Sequence[bool], drift: bool, t_ref: float) -> np.ndarray:
     offset, slope, planets = _unpack(x, eccentric, drift)
     out = offset + slope * (t - t_ref) / 365.25
     for period, (amp, ecosw, esinw, lam) in zip(periods, planets):
@@ -258,7 +266,9 @@ def _model(x, t, periods, eccentric, drift, t_ref):
     return out
 
 
-def _start(start: Fit, eccentric, hk):
+def _start(start: Fit, eccentric: Sequence[bool],
+          hk: Tuple[float, float]) -> Tuple[np.ndarray,
+                                            Tuple[np.ndarray, np.ndarray]]:
     x, lower, upper = [start.offset], [-np.inf], [np.inf]
     if start.drift:
         x.append(start.slope)
@@ -266,13 +276,13 @@ def _start(start: Fit, eccentric, hk):
         upper.append(np.inf)
     for p, ecc in zip(start.planets, eccentric):
         if ecc:
-            ecosw, esinw = hk if p.get("e", 0.0) == 0 else (p["ecosw"],
-                                                             p["esinw"])
-            x += [p["k"], ecosw, esinw, p["lam"]]
+            ecosw, esinw = hk if p.get('e', 0.0) == 0 else (p['ecosw'],
+                                                             p['esinw'])
+            x += [p['k'], ecosw, esinw, p['lam']]
             lower += [0.0, -E_MAX, -E_MAX, -np.inf]
             upper += [np.inf, E_MAX, E_MAX, np.inf]
         else:
-            x += [p["k"], p["lam"]]
+            x += [p['k'], p['lam']]
             lower += [0.0, -np.inf]
             upper += [np.inf, np.inf]
     x = np.clip(np.array(x, float), np.array(lower) + 1e-12,
@@ -280,7 +290,8 @@ def _start(start: Fit, eccentric, hk):
     return x, (np.array(lower), np.array(upper))
 
 
-def eccentric(t, v, err, periods, start: Fit,
+def eccentric(t: np.ndarray, v: np.ndarray, err: np.ndarray,
+              periods: Sequence[float], start: Fit,
               which: Optional[Sequence[bool]] = None) -> Fit:
     """Keplerian orbits of every planet at once (those `which` says, every
     one by default; the others circular), the jitter free: least squares at
@@ -293,8 +304,8 @@ def eccentric(t, v, err, periods, start: Fit,
     best = None
     # from the circular solution, a few eccentric starts too; from a
     #   Keplerian one (a planet made circular in it), that one alone
-    starts = STARTS if any(which) and start.kind == "circular" \
-        else STARTS[:1]
+    starts = (STARTS if any(which) and start.kind == 'circular'
+             else STARTS[:1])
     for hk in starts:
         x, bounds = _start(start, which, hk)
         jitter = start.jitter
@@ -305,7 +316,7 @@ def eccentric(t, v, err, periods, start: Fit,
                 lambda p: np.concatenate([
                     (v - _model(p, t, periods, which, drift, t_ref)) * root,
                     _prior(p, which, drift)]),
-                x, bounds=bounds, x_scale="jac", method="trf")
+                x, bounds=bounds, x_scale='jac', method='trf')
             x = sol.x
             jitter = _best_jitter(v - _model(x, t, periods, which, drift,
                                              t_ref), err)
@@ -316,7 +327,7 @@ def eccentric(t, v, err, periods, start: Fit,
     # each step (the least squares at a jitter, the jitter) raises ln L, so
     #   the fit is never below the circular solution it starts from
     lnl, x, jitter, sol = best
-    out = Fit("keplerian", periods, t_ref, drift, len(t))
+    out = Fit('keplerian', periods, t_ref, drift, len(t))
     out.lnl, out.jitter = lnl, jitter
     out.n_par = len(x) + 1
     offset, slope, planets = _unpack(x, which, drift)
@@ -340,7 +351,7 @@ def eccentric(t, v, err, periods, start: Fit,
                    # at the bound, the orbit goes through a few points far
                    #   off the others: no error means anything there
                    at_bound=bool(ecc_on and ecc >= E_MAX - 0.005))
-        if ecc_on and ecc > 0 and not row["at_bound"]:
+        if ecc_on and ecc > 0 and not row['at_bound']:
             hk = c[1:3, 1:3]
             grad_e = np.array([ecosw, esinw]) / ecc
             grad_w = np.array([-esinw, ecosw]) / ecc ** 2
@@ -352,14 +363,15 @@ def eccentric(t, v, err, periods, start: Fit,
     return out
 
 
-def drift_for(t, periods) -> bool:
+def drift_for(t: np.ndarray, periods: Sequence[float]) -> bool:
     """A straight line in time is fitted when every period is under a third
     of the campaign; at a longer one the line would take the planet"""
     span = float(np.ptp(t)) if np.size(t) else 0.0
     return bool(len(periods) == 0 or max(periods) < span / 3.0)
 
 
-def fit_planets(t, v, err, periods, drift: Optional[bool] = None,
+def fit_planets(t: np.ndarray, v: np.ndarray, err: np.ndarray,
+                periods: Sequence[float], drift: Optional[bool] = None,
                 with_keplerian: bool = True) -> Optional[Dict]:
     """Both fits of a star's known planets, and what they say. None when
     there are no periods, or too few points to fit them.
@@ -414,7 +426,7 @@ def fit_planets(t, v, err, periods, drift: Optional[bool] = None,
             part = circ
         ecc_bic.append(part.bic - kep.bic)
     out.update(keplerian=kep, kep_planet_bic=kep_planet_bic, ecc_bic=ecc_bic)
-    out["fit_bic"]["keplerian"] = null_bic - kep.bic
+    out['fit_bic']['keplerian'] = null_bic - kep.bic
     return out
 
 
@@ -425,7 +437,7 @@ def _without(fit: Fit, index: int) -> Fit:
     out.planets = [p for j, p in enumerate(fit.planets) if j != index]
     out.offset, out.slope = fit.offset, fit.slope
     out.jitter, out.lnl = fit.jitter, fit.lnl
-    out.n_par = fit.n_par - (4 if fit.planets[index]["eccentric"] else 2)
+    out.n_par = fit.n_par - (4 if fit.planets[index]['eccentric'] else 2)
     return out
 
 
@@ -439,7 +451,8 @@ MCMC_STEPS, MCMC_BURN, MIN_WALKERS = 2000, 1000, 24
 K_MAX = 1e4
 
 
-def keplerian_many(t, period: float, amp, ecosw, esinw, lam,
+def keplerian_many(t: np.ndarray, period: float, amp: np.ndarray,
+                   ecosw: np.ndarray, esinw: np.ndarray, lam: np.ndarray,
                    t_ref: float) -> np.ndarray:
     """keplerian for many parameter sets at once: amp, ecosw, esinw, lam of
     shape (m,), the velocities (m, len(t))"""
@@ -465,7 +478,7 @@ def keplerian_many(t, period: float, amp, ecosw, esinw, lam,
     return amp * (np.cos(true + omega) + ecc * np.cos(omega))
 
 
-def _centred_degrees(radians) -> np.ndarray:
+def _centred_degrees(radians: np.ndarray) -> np.ndarray:
     """Angles in degrees within 180 of their circular mean, so that
     percentiles of a posterior across +-180 mean something"""
     radians = np.asarray(radians, float)
@@ -473,8 +486,9 @@ def _centred_degrees(radians) -> np.ndarray:
     return np.degrees(mid + (radians - mid + np.pi) % (2 * np.pi) - np.pi)
 
 
-def mcmc(t, v, err, start: Fit, eccentric: bool, steps: int = MCMC_STEPS,
-         burn: int = MCMC_BURN, seed: int = 0) -> Dict:
+def mcmc(t: np.ndarray, v: np.ndarray, err: np.ndarray, start: Fit,
+         eccentric: bool, steps: int = MCMC_STEPS, burn: int = MCMC_BURN,
+         seed: int = 0) -> Dict:
     """The posterior of a fit's parameters (its periods, offset, line and
     jitter as `start`, the maximum likelihood it starts from): circular
     orbits, or Keplerians with `eccentric`. Each planet's sqrt(K) cos lam,
@@ -496,7 +510,7 @@ def mcmc(t, v, err, start: Fit, eccentric: bool, steps: int = MCMC_STEPS,
     tau = (t - t_ref) / 365.25
     lo_j, hi_j = np.log(JITTER_MIN), np.log(JITTER_MAX)
 
-    def unpack(theta):
+    def unpack(theta: np.ndarray) -> Dict:
         out = dict(offset=theta[:, 0],
                    slope=theta[:, 1] if drift else np.zeros(len(theta)),
                    ljit=theta[:, -1], planets=[])
@@ -510,23 +524,23 @@ def mcmc(t, v, err, start: Fit, eccentric: bool, steps: int = MCMC_STEPS,
                 ecosw, esinw = s[:, 2] * root, s[:, 3] * root
             else:
                 ecc = ecosw = esinw = np.zeros(len(theta))
-            out["planets"].append((amp, lam, ecc, ecosw, esinw))
+            out['planets'].append((amp, lam, ecc, ecosw, esinw))
         return out
 
-    def log_prob(theta):
+    def log_prob(theta: np.ndarray) -> np.ndarray:
         theta = np.atleast_2d(theta)
         par = unpack(theta)
         lp = np.zeros(len(theta))
-        bad = (par["ljit"] < lo_j) | (par["ljit"] > hi_j)
-        model = par["offset"][:, None] + par["slope"][:, None] * tau[None, :]
+        bad = (par['ljit'] < lo_j) | (par['ljit'] > hi_j)
+        model = par['offset'][:, None] + par['slope'][:, None] * tau[None, :]
         for period, (amp, lam, ecc, ecosw, esinw) in zip(periods,
-                                                         par["planets"]):
+                                                         par['planets']):
             bad |= (amp > K_MAX) | (ecc >= E_MAX)
             if eccentric and E_SIGMA:
                 lp -= 0.5 * (ecosw ** 2 + esinw ** 2) / E_SIGMA ** 2
             model = model + keplerian_many(t, period, amp, ecosw, esinw, lam,
                                            t_ref)
-        var = err[None, :] ** 2 + np.exp(2.0 * par["ljit"])[:, None]
+        var = err[None, :] ** 2 + np.exp(2.0 * par['ljit'])[:, None]
         lp += -0.5 * np.sum((v[None, :] - model) ** 2 / var + np.log(var),
                             axis=1)
         lp[bad] = -np.inf
@@ -536,12 +550,12 @@ def mcmc(t, v, err, start: Fit, eccentric: bool, steps: int = MCMC_STEPS,
     centre = [start.offset] + ([start.slope] if drift else [])
     scale = [0.1 * float(np.median(err))] + ([0.1] if drift else [])
     for p in start.planets:
-        root_k = np.sqrt(max(p["k"], 0.0))
-        centre += [root_k * np.cos(p["lam"]), root_k * np.sin(p["lam"])]
+        root_k = np.sqrt(max(p['k'], 0.0))
+        centre += [root_k * np.cos(p['lam']), root_k * np.sin(p['lam'])]
         scale += [0.05 * max(root_k, 0.5)] * 2
         if eccentric:
-            ecc = float(np.hypot(p["ecosw"], p["esinw"]))
-            omega = float(np.arctan2(p["esinw"], p["ecosw"])) if ecc else 0.0
+            ecc = float(np.hypot(p['ecosw'], p['esinw']))
+            omega = float(np.arctan2(p['esinw'], p['ecosw'])) if ecc else 0.0
             centre += [np.sqrt(ecc) * np.cos(omega),
                        np.sqrt(ecc) * np.sin(omega)]
             scale += [0.03, 0.03]
@@ -563,15 +577,15 @@ def mcmc(t, v, err, start: Fit, eccentric: bool, steps: int = MCMC_STEPS,
     chain, acceptance = stretch(log_prob, begin, steps, rng)
     flat = chain[burn:].reshape(-1, ndim)
     par = unpack(flat)
-    samples = dict(offset=par["offset"], jitter=np.exp(par["ljit"]))
+    samples = dict(offset=par['offset'], jitter=np.exp(par['ljit']))
     if drift:
-        samples["slope"] = par["slope"]
-    for i, (amp, lam, ecc, ecosw, esinw) in enumerate(par["planets"]):
-        samples["K_%d" % i] = amp
-        samples["lam_%d" % i] = _centred_degrees(lam)
+        samples['slope'] = par['slope']
+    for i, (amp, lam, ecc, ecosw, esinw) in enumerate(par['planets']):
+        samples[f'K_{i}'] = amp
+        samples[f'lam_{i}'] = _centred_degrees(lam)
         if eccentric:
-            samples["e_%d" % i] = ecc
-            samples["omega_%d" % i] = _centred_degrees(np.arctan2(esinw,
+            samples[f'e_{i}'] = ecc
+            samples[f'omega_{i}'] = _centred_degrees(np.arctan2(esinw,
                                                                   ecosw))
     quantiles = {name: tuple(float(q) for q in np.percentile(x, [50, 16, 84]))
                  for name, x in samples.items()}
@@ -580,7 +594,8 @@ def mcmc(t, v, err, start: Fit, eccentric: bool, steps: int = MCMC_STEPS,
                 n=len(t))
 
 
-def posteriors(t, v, err, periods, steps: int = MCMC_STEPS,
+def posteriors(t: np.ndarray, v: np.ndarray, err: np.ndarray,
+               periods: Sequence[float], steps: int = MCMC_STEPS,
                burn: int = MCMC_BURN, seed: int = 0) -> Optional[Dict]:
     """Both MCMCs of a star's known planets, each from its own maximum
     likelihood (fit_planets): dict(circular, keplerian, fits), None when
@@ -590,8 +605,8 @@ def posteriors(t, v, err, periods, steps: int = MCMC_STEPS,
         return None
     t, v, err = _clean(t, v, err)
     v = v - np.median(v)
-    return dict(circular=mcmc(t, v, err, fits["circular"], False, steps,
+    return dict(circular=mcmc(t, v, err, fits['circular'], False, steps,
                               burn, seed),
-                keplerian=mcmc(t, v, err, fits["keplerian"], True, steps,
+                keplerian=mcmc(t, v, err, fits['keplerian'], True, steps,
                                burn, seed + 1),
                 fits=fits)

@@ -106,8 +106,9 @@ def name_variants(name: Any) -> List[str]:
         minus = re.sub(r'(?<=\d)M(?=\d)', '-', words)
         out += [base, spaced, words, minus]
         for family, spelled in FAMILIES:
-            found = re.match(r'^(?:%s)[\s_-]*0*(\d+)(?:[\s_-]*([A-Ca-c]))?$'
-                             % family, base, re.I)
+            found = re.match(
+                r'^(?:{0})[\s_-]*0*(\d+)(?:[\s_-]*([A-Ca-c]))?$'.format(
+                    family), base, re.I)
             if found:
                 component = ' ' + found.group(2).upper() \
                     if found.group(2) else ''
@@ -154,7 +155,7 @@ def _value(value: Any) -> Any:
 
 def quoted(text: Any) -> str:
     """A string as an ADQL literal"""
-    return "'%s'" % str(text).replace("'", "''")
+    return "'{0}'".format(str(text).replace("'", "''"))
 
 
 def _within(seconds: float, func, *args):
@@ -171,7 +172,7 @@ def _within(seconds: float, func, *args):
     worker.start()
     worker.join(seconds)
     if worker.is_alive():
-        raise TimeoutError('no answer in %g s' % seconds)
+        raise TimeoutError('no answer in {0:g} s'.format(seconds))
     if 'error' in out:
         raise out['error']
     return out['value']
@@ -214,7 +215,7 @@ def tap(query: str) -> List[Dict[str, Any]]:
     now = time.time()
     for server in list(SERVERS):
         if now - _DOWN.get(server, -DOWN_FOR) < DOWN_FOR:
-            failures.append('%s: did not answer %.0f s ago' % (
+            failures.append('{0}: did not answer {1:.0f} s ago'.format(
                 server, now - _DOWN[server]))
             continue
         try:
@@ -222,8 +223,8 @@ def tap(query: str) -> List[Dict[str, Any]]:
         except Exception as exc:                          # noqa: BLE001
             if _no_answer(exc):
                 _DOWN[server] = time.time()
-            failures.append('%s: %s: %s' % (server, type(exc).__name__,
-                                            str(exc)[:200]))
+            failures.append('{0}: {1}: {2}'.format(
+                server, type(exc).__name__, str(exc)[:200]))
             continue
         _DOWN.pop(server, None)
         # the server that answered is asked first from now on
@@ -231,7 +232,9 @@ def tap(query: str) -> List[Dict[str, Any]]:
         SERVERS.insert(0, server)
         return [{col: _value(row[col]) for col in table.colnames}
                 for row in table]
-    raise OSError('SIMBAD: no server answered (%s)' % '; '.join(failures))
+    emsg = 'SIMBAD: no server answered ({0})'
+    eargs = ['; '.join(failures)]
+    raise OSError(emsg.format(*eargs))
 
 
 def resolve(name: Any) -> Optional[Dict[str, Any]]:
@@ -263,7 +266,7 @@ def resolve(name: Any) -> Optional[Dict[str, Any]]:
                         sptype=(str(row['sp_type']).strip()
                                 if row['sp_type'] else None),
                         plx=row['plx_value'], rv=row['rvz_radvel'],
-                        ids=[i for i in ids if i])
+                        ids=[ident for ident in ids if ident])
     return None
 
 

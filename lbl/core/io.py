@@ -252,7 +252,8 @@ class LBLHeader(UserDict):
         """
         Construct a LBLHeader from a fits file
 
-        :param header: fits.Header, the loaded fits header (astro.io.FitsHeader)
+        :param header: fits.Header, the loaded fits header
+                       (astro.io.FitsHeader)
         :param filename: str, the filename of the header (for error reporting)
         :param keys: optional list of keys: only keep these (same values and
                      comments as in the full LBLHeader, the other keys are
@@ -448,8 +449,8 @@ class LBLHeader(UserDict):
                     try:
                         return dtype(self.data[drskey])
                     except Exception as e:
-                        emsg = ('Cannot convert key {0} to {1} from header: {2}'
-                                '\n\t{3}: {4}')
+                        emsg = ('Cannot convert key {0} to {1} from header: '
+                                '{2}\n\t{3}: {4}')
                         eargs = [drskey, str(dtype), filename, type(e), str(e)]
                         raise LblException(emsg.format(*eargs))
             except Exception as e:
@@ -470,8 +471,9 @@ class LBLHeader(UserDict):
         Get a 2D list from the header
 
         :param key: str, the key with formatting to load i.e. XXX{number:04d}
-                   where number = (row number * number of columns) + column number
-                   where column number = dim2 and row number = range(0, dim1)
+                   where number = (row number * number of columns) + column
+                   number, column number = dim2 and row number = range(0,
+                   dim1)
         :param dim1: int, the number of elements in dimension 1
                      (number of rows)
         :param dim2: int, the number of columns in dimension 2
@@ -522,7 +524,8 @@ class LBLHeader(UserDict):
         Filter by a header key (returns True if valid)
 
         :param key: str, the key in the header to check
-        :param values: a list of string values to check against the header value
+        :param values: a list of string values to check against the header
+                      value
         :return:
         """
         # deal with key not in header
@@ -546,8 +549,8 @@ def _writable_and_again(function, path: str, exc: BaseException):
     """shutil.rmtree's onexc: an entry refused for its read-only attribute
     (Windows does not delete a read-only file) is made writable and removed
     again; any other failure is raised."""
-    if isinstance(exc, PermissionError) and os.path.lexists(path) \
-            and not os.path.islink(path):
+    if (isinstance(exc, PermissionError) and os.path.lexists(path)
+            and not os.path.islink(path)):
         os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
         function(path)
     else:
@@ -648,6 +651,23 @@ def check_file_exists(filename: str, fkind: Optional[str] = None,
         raise LblException(emsg.format(*eargs))
     else:
         return False
+
+
+def portable_name(name: str) -> str:
+    """
+    A file name every disk can hold: the characters Windows (and exFAT)
+    refuse in a name, < > : " | ? * and the control characters, as '-'.
+    ESO names its calibrations by the time they were taken
+    (r.NIRPS.2023-04-11T12:56:58.825_BLAZE_A.fits), and the spectra's
+    headers name them so: the window writes such a file under this name,
+    and Instrument.blaze_path looks for it under both
+
+    :param name: str, a file name (separators are left as they are)
+
+    :return: str, the same name with only characters every disk takes
+    """
+    return ''.join('-' if char in '<>:"|?*' or ord(char) < 32 else char
+                   for char in str(name))
 
 
 def check_directory(directory: str) -> str:
@@ -797,8 +817,8 @@ def sort_models(model_dir: str, instrument: str, data_source: str) -> list:
     moved = []
     for name in sorted(os.listdir(model_dir)):
         lower = name.lower()
-        if not os.path.isfile(os.path.join(model_dir, name)) or \
-                not lower.endswith('.fits'):
+        if (not os.path.isfile(os.path.join(model_dir, name))
+                or not lower.endswith('.fits')):
             continue
         subdir = None
         for prefix, folder in MODEL_PREFIXES:
@@ -944,50 +964,28 @@ def clean_directory(path: str, logmsg: bool = True,
 # =============================================================================
 # Define fits functions
 # =============================================================================
-#: the key of a product of an ESO pipeline (espdr: NIRPS, HARPS, HARPS-N at
-#:    the TNG, ESPRESSO), in its primary header. These pipelines write 0
-#:    where they have no data: read as NaN (eso_zeros_as_nan)
-ESO_PRODUCT_KEY = 'HIERARCH ESO PRO CATG'
-
-
-def eso_zeros_as_nan(data: np.ndarray, primary_header) -> np.ndarray:
-    """
-    An image of a product of an ESO pipeline with its 0 as NaN: the pipeline
-    writes 0 where it has no data (a NaN placeholder), and a 0 read as a
-    flux, a blaze or an error makes divisions by zero and lines of no data
-    that look measured. A file whose primary header has no ESO_PRODUCT_KEY
-    (APERO's, the CADC's, the DRS's e2ds, SOPHIE's...) is returned as it
-    is, and so are tables and images of integers (QUALDATA).
-
-    :param data: np.ndarray, the data read
-    :param primary_header: the file's primary header
-
-    :return: np.ndarray, the data, its 0 as NaN for such a product
-    """
-    if primary_header is None or ESO_PRODUCT_KEY not in primary_header:
-        return data
-    if data.dtype.kind != 'f' or data.ndim == 0:
-        return data
-    data[data == 0] = np.nan
-    return data
-
-
 def load_fits(filename: str,
               kind: Union[str, None] = None,
               extnum: Optional[int] = None,
-              extname: Optional[str] = None) -> np.ndarray:
+              extname: Optional[str] = None,
+              primary_header: bool = False
+              ) -> Union[np.ndarray, Tuple[np.ndarray, fits.Header]]:
     """
-    Standard way to load fits files. The images of a product of an ESO
-    pipeline have their 0, the pipeline's placeholder for no data, as NaN
-    (eso_zeros_as_nan)
+    Standard way to load fits files. An instrument whose pipeline writes 0
+    for missing data reads it as NaN itself, with its own zeros_as_nan
+    (lbl.instruments.default.Instrument.zeros_as_nan,
+    lbl.instruments.eso.ESOInstrument.zeros_as_nan), on the data and the
+    primary header this returns when primary_header is True
 
     :param filename: str, the filename
     :param kind: the kind (for error message)
     :param extnum: int, the extension number (if not given uses the first
                    with data, as fits.getdata)
     :param extname: the extension name (if not given uses extnum)
+    :param primary_header: bool, if True also return the primary header
 
-    :return: np.ndarray, the data
+    :return: np.ndarray, the data; or, if primary_header, the tuple (data,
+             the primary header)
     """
     # deal with no kind
     if kind is None:
@@ -1004,14 +1002,15 @@ def load_fits(filename: str,
                 data = next((hdu.data for hdu in hdulist
                              if hdu.data is not None), None)
                 if data is None:
-                    raise IndexError('no data in any extension')
+                    raise LblException('no data in any extension')
             data = np.array(data)
-            primary = hdulist[0].header
+            if primary_header:
+                primary = hdulist[0].header
     except Exception as e:
         emsg = 'Cannot load {0}. Filename: {1} \n\t{2}: {3}'
         eargs = [kind, filename, type(e), str(e)]
         raise LblException(emsg.format(*eargs))
-    return eso_zeros_as_nan(data, primary)
+    return (data, primary) if primary_header else data
 
 
 def load_fits_multi(filename: str, extnames: List[str],
@@ -1020,8 +1019,7 @@ def load_fits_multi(filename: str, extnames: List[str],
     """
     Load several image extensions (by name) and one extension header from a
     fits file, opening the file once. Same data and header as load_fits and
-    load_header (np.array copies of the data, an ESO product's 0 as NaN, a
-    copy of the header).
+    load_header (np.array copies of the data, a copy of the header)
 
     :param filename: str, the filename
     :param extnames: list of str, the extension names to load the data of
@@ -1037,9 +1035,8 @@ def load_fits_multi(filename: str, extnames: List[str],
     # try to load fits file
     try:
         with fits.open(filename) as hdulist:
-            primary = hdulist[0].header
-            datas = [eso_zeros_as_nan(np.array(hdulist[extname].data),
-                                      primary) for extname in extnames]
+            datas = [np.array(hdulist[extname].data)
+                     for extname in extnames]
             header = hdulist[header_extname].header.copy()
     except Exception as e:
         emsg = 'Cannot load {0}. Filename: {1} \n\t{2}: {3}'
@@ -1161,7 +1158,8 @@ def write_fits(filename: str, data: FitsData = None,
         # loop around headers
         for key in header[it]:
             if isinstance(header[it][key], str):
-                value = header[it][key].encode('ascii', 'ignore').decode('ascii')
+                value = header[it][key].encode(
+                    'ascii', 'ignore').decode('ascii')
                 header[it][key] = value
     # -------------------------------------------------------------------------
     # deal with non list dtype

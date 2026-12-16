@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
+from typing import Optional, Tuple
+
 import numpy as np
 from scipy.interpolate import InterpolatedUnivariateSpline
 from scipy.signal import savgol_filter
+
+from lbl.core.base_classes import LblPCA2DException
 
 from .grids import doppler
 
 
 
-def _fill_gaps(y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Linearly interpolate over non-finite samples; return (filled, good_mask).
+def _fill_gaps(y: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """Linearly interpolate over non-finite samples; return (filled,
+    good_mask).
 
     Filtering and splining both choke on NaNs. We fill them so the numerical
     operators stay well behaved, and carry the mask along so the affected
@@ -29,7 +34,8 @@ def _fill_gaps(y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return filled, good
 
 
-def highpass(y: np.ndarray, window: int, polyorder: int, mode: str):
+def highpass(y: np.ndarray, window: int, polyorder: int,
+            mode: str) -> Tuple[np.ndarray, np.ndarray]:
     """Remove the slowly varying continuum / blaze.
 
     'divide'  : returns ln(y / savgol(y))       -- filter the flux itself
@@ -56,7 +62,7 @@ def highpass(y: np.ndarray, window: int, polyorder: int, mode: str):
         log_flux = np.log(filled)
         out = log_flux - savgol_filter(log_flux, window, polyorder)
     else:
-        raise ValueError("unknown highpass mode: %s" % mode)
+        raise LblPCA2DException("unknown highpass mode: %s" % mode)
 
     good &= np.isfinite(out)
     return np.where(good, out, 0.0), good
@@ -72,8 +78,9 @@ def lowpass(y: np.ndarray, window: int, polyorder: int) -> np.ndarray:
     return savgol_filter(filled, window, polyorder)
 
 
-def erode_edges(good, pixels=1):
-    """`good` without the last `pixels` valid samples on either side of every gap.
+def erode_edges(good: np.ndarray, pixels: int = 1) -> np.ndarray:
+    """`good` without the last `pixels` valid samples on either side of
+    every gap.
 
     The spline that carries a spectrum onto the grid is fed its gaps filled by
     a straight line, and a cubic spline's value between the last two valid
@@ -94,7 +101,7 @@ def erode_edges(good, pixels=1):
     return out
 
 
-def drop_isolated(good, window=3):
+def drop_isolated(good: np.ndarray, window: int = 3) -> np.ndarray:
     """Drop a valid sample that has a gap within `window` on BOTH sides.
 
     A sample can pass every quality cut and still be untrustworthy because of
@@ -125,8 +132,10 @@ def drop_isolated(good, window=3):
     return good & ~(left & right)
 
 
-def register(wave_obs, values, good, berv, target_berv, grid,
-             spline_order=3, mask_threshold=0.999):
+def register(wave_obs: np.ndarray, values: np.ndarray, good: np.ndarray,
+            berv: float, target_berv: float, grid: np.ndarray,
+            spline_order: int = 3,
+            mask_threshold: float = 0.999) -> Tuple[np.ndarray, np.ndarray]:
     """Resample onto the common grid in the frame set by target_berv.
 
     The input wavelengths are in the observer frame: a stellar feature sits
@@ -138,8 +147,9 @@ def register(wave_obs, values, good, berv, target_berv, grid,
     simply divides D(target_berv) back out.
 
     BERV/dv is never an integer, so this is a genuine fractional-pixel
-    resampling and is done with a cubic spline, not a pixel roll. The good-pixel
-    mask is resampled linearly alongside; anything that picks up a contribution
+    resampling and is done with a cubic spline, not a pixel roll. The
+    good-pixel mask is resampled linearly alongside; anything that picks
+    up a contribution
     from a bad sample falls below mask_threshold and is flagged.
     """
     shift = float(doppler(berv) / doppler(target_berv))
@@ -185,7 +195,8 @@ def register(wave_obs, values, good, berv, target_berv, grid,
     return np.where(out_good, out, 0.0), out_good
 
 
-def telluric_ramp(transmission, t_zero=0.5, t_one=1.0):
+def telluric_ramp(transmission: np.ndarray, t_zero: float = 0.5,
+                  t_one: float = 1.0) -> np.ndarray:
     """Linear weight ramp on telluric transmission.
 
     Full weight where the atmosphere was transparent, zero weight where the
@@ -203,7 +214,8 @@ def telluric_ramp(transmission, t_zero=0.5, t_one=1.0):
     return np.where(np.isfinite(transmission), ramp, 0.0)
 
 
-def photon_sigma(flux, s1d_weight, snr_band, snr_pixel_scale=1.0):
+def photon_sigma(flux: np.ndarray, s1d_weight: np.ndarray, snr_band: float,
+                 snr_pixel_scale: float = 1.0) -> np.ndarray:
     """Per-pixel sigma of the log flux, from a photon-noise model.
 
     An s1d whose eflux column carries no usable error (all zeros) leaves the
@@ -217,7 +229,8 @@ def photon_sigma(flux, s1d_weight, snr_band, snr_pixel_scale=1.0):
     the spectrum-to-spectrum weighting right; only the absolute chi2 scale is
     arbitrary, and PCA does not care about that.
     """
-    counts = np.asarray(flux, dtype=np.float64) * np.asarray(s1d_weight, dtype=np.float64)
+    counts = (np.asarray(flux, dtype=np.float64)
+             * np.asarray(s1d_weight, dtype=np.float64))
     counts = np.where(np.isfinite(counts) & (counts > 0), counts, np.nan)
     with np.errstate(invalid="ignore", divide="ignore"):
         shape = 1.0 / np.sqrt(counts)
@@ -231,7 +244,8 @@ def photon_sigma(flux, s1d_weight, snr_band, snr_pixel_scale=1.0):
     return shape * (target / reference)
 
 
-def running_abs_diff(values, good, box):
+def running_abs_diff(values: np.ndarray, good: np.ndarray,
+                     box: int) -> np.ndarray:
     """Boxcar mean of |y[i] - y[i-1]|, over `box` pixels, ignoring gaps.
 
     A cumulative sum rather than a convolution, so the cost does not grow with
@@ -243,7 +257,7 @@ def running_abs_diff(values, good, box):
     ok = np.isfinite(d)
     d = np.where(ok, d, 0.0)
 
-    def boxsum(x):
+    def boxsum(x: np.ndarray) -> np.ndarray:
         c = np.concatenate(([0.0], np.cumsum(x)))
         half = box // 2
         lo = np.clip(np.arange(x.size) - half, 0, x.size)
@@ -253,7 +267,8 @@ def running_abs_diff(values, good, box):
     total = boxsum(d)
     count = boxsum(ok.astype(float))
     with np.errstate(invalid="ignore", divide="ignore"):
-        mean = np.where(count > 0.25 * box, total / np.maximum(count, 1), np.nan)
+        mean = np.where(count > 0.25 * box,
+                       total / np.maximum(count, 1), np.nan)
     # d is defined between samples; put it back on the sample grid
     out = np.full(values.shape, np.nan)
     out[1:] = mean
@@ -261,7 +276,8 @@ def running_abs_diff(values, good, box):
     return out
 
 
-def empirical_sigma(values, good, box=201):
+def empirical_sigma(values: np.ndarray, good: np.ndarray,
+                    box: int = 201) -> np.ndarray:
     """Per-pixel noise estimated from the sample-to-sample scatter.
 
     For white noise of standard deviation s, the difference of two adjacent
@@ -287,8 +303,10 @@ def empirical_sigma(values, good, box=201):
     return np.where(np.isfinite(s) & (s > 0), s, np.nan)
 
 
-def highpass_against_template(values, good, template, window, polyorder,
-                              already_log=False):
+def highpass_against_template(
+        values: np.ndarray, good: np.ndarray, template: np.ndarray,
+        window: int, polyorder: int,
+        already_log: bool = False) -> Tuple[np.ndarray, np.ndarray]:
     """The high-pass taken on the RESIDUAL to the template, not on the
     spectrum.
 
@@ -395,7 +413,9 @@ def highpass_against_template(values, good, template, window, polyorder,
     return np.where(usable, out, 0.0), usable
 
 
-def median_template(rows, weights=None):
+def median_template(
+        rows: np.ndarray,
+        weights: Optional[np.ndarray] = None) -> Optional[np.ndarray]:
     """The template: the median of the already registered exposures, in
     ln(flux).
 

@@ -72,7 +72,8 @@ def nanargmax(a: Union[list, np.ndarray],
 
     :param a: numpy array, Input array. If `a` is not an array, a conversion
               is attempted.
-    :param axis: {int, None}, optional, Axis along which the median is computed.
+    :param axis: {int, None}, optional, Axis along which the median is
+                computed.
                  The default (axis=None) is to compute the median of the
                  flattened array.
 
@@ -98,7 +99,8 @@ def nanargmin(a: Union[list, np.ndarray],
 
     :param a: numpy array, Input array. If `a` is not an array, a conversion
               is attempted.
-    :param axis: {int, None}, optional, Axis along which the median is computed.
+    :param axis: {int, None}, optional, Axis along which the median is
+                computed.
                  The default (axis=None) is to compute the median of the
                  flattened array.
 
@@ -124,7 +126,8 @@ def nanmax(a: Union[list, np.ndarray],
 
     :param a: numpy array, Input array. If `a` is not an array, a conversion
               is attempted.
-    :param axis: {int, None}, optional, Axis along which the median is computed.
+    :param axis: {int, None}, optional, Axis along which the median is
+                computed.
                  The default (axis=None) is to compute the median of the
                  flattened array.
     :param kwargs: keyword arguments passed to numpy function only
@@ -151,7 +154,8 @@ def nanmin(a: Union[list, np.ndarray],
 
     :param a: numpy array, Input array. If `a` is not an array, a conversion
               is attempted.
-    :param axis: {int, None}, optional, Axis along which the median is computed.
+    :param axis: {int, None}, optional, Axis along which the median is
+                computed.
                  The default (axis=None) is to compute the median of the
                  flattened array.
     :param kwargs: keyword arguments passed to numpy function only
@@ -178,7 +182,8 @@ def nanmean(a: Union[list, np.ndarray],
 
     :param a: numpy array, Input array. If `a` is not an array, a conversion
               is attempted.
-    :param axis: {int, None}, optional, Axis along which the median is computed.
+    :param axis: {int, None}, optional, Axis along which the median is
+                computed.
                  The default (axis=None) is to compute the median of the
                  flattened array.
     :param kwargs: keyword arguments passed to numpy function only
@@ -205,7 +210,8 @@ def nanmedian(a: Union[list, np.ndarray],
 
     :param a: numpy array, Input array. If `a` is not an array, a conversion
               is attempted.
-    :param axis: {int, None}, optional, Axis along which the median is computed.
+    :param axis: {int, None}, optional, Axis along which the median is
+                computed.
                  The default (axis=None) is to compute the median of the
                  flattened array.
     :param kwargs: keyword arguments passed to numpy function only
@@ -232,7 +238,8 @@ def nanstd(a: Union[list, np.ndarray],
 
     :param a: numpy array, Input array. If `a` is not an array, a conversion
               is attempted.
-    :param axis: {int, None}, optional, Axis along which the median is computed.
+    :param axis: {int, None}, optional, Axis along which the median is
+                computed.
                  The default (axis=None) is to compute the median of the
                  flattened array.
     :param ddof: int, optional. Means Delta Degrees of Freedom. The divisor
@@ -263,7 +270,8 @@ def nansum(a: Union[list, np.ndarray],
 
     :param a: numpy array, Input array. If `a` is not an array, a conversion
               is attempted.
-    :param axis: {int, None}, optional, Axis along which the median is computed.
+    :param axis: {int, None}, optional, Axis along which the median is
+                computed.
                  The default (axis=None) is to compute the median of the
                  flattened array.
     :param kwargs: keyword arguments passed to numpy function only
@@ -296,7 +304,8 @@ def median(a: Union[list, np.ndarray],
 
     :param a: numpy array, Input array. If `a` is not an array, a conversion
               is attempted.
-    :param axis: {int, None}, optional, Axis along which the median is computed.
+    :param axis: {int, None}, optional, Axis along which the median is
+                computed.
                  The default (axis=None) is to compute the median of the
                  flattened array.
     :param kwargs: keyword arguments passed to numpy function only
@@ -380,11 +389,19 @@ def odd_ratio_mean(value: np.ndarray, error: np.ndarray,
     bulk_error = 1.0
     ite = 0
     # loop around until we do all required iterations
-    while (np.abs(guess - guess_prev) / bulk_error > conv_cut) and (ite < nmax):
+    while True:
+        # relative change in the guess since the previous iteration: NaN
+        #   (guess diverged) must stop the loop too, so negate the
+        #   continue condition rather than flip the comparison (nan > x and
+        #   nan <= x are both False, unlike a flipped comparison)
+        rel_change = np.abs(guess - guess_prev) / bulk_error
+        keep_going = (rel_change > conv_cut) and (ite < nmax)
+        if not keep_going:
+            break
         # store the previous guess
         guess_prev = float(guess)
-        # model points as gaussian weighted by likelihood of being a valid point
-        # nearly but not exactly one for low-sigma values
+        # model points as gaussian weighted by likelihood of being a valid
+        # point nearly but not exactly one for low-sigma values
         gfit = (1 - odd_ratio) * np.exp(-0.5 * ((value - guess) ** 2 / error2))
         # find the probability that a point is bad
         odd_bad = odd_ratio / (gfit + odd_ratio)
@@ -590,7 +607,8 @@ def iuv_spline(x: np.ndarray, y: np.ndarray, **kwargs
     :param y: the y values of the input ot Interpolated Univariate Spline
 
     :param kwargs: passed to scipy.interpolate.InterpolatedUnivariateSpline
-    :return: spline instance (from InterpolatedUnivariateSpline(x, y, **kwargs))
+    :return: spline instance (from InterpolatedUnivariateSpline(x, y,
+             **kwargs))
     """
     # copy x and y
     x = np.asarray(x, float)
@@ -928,7 +946,8 @@ def gauss_fit_s(x: Union[float, np.ndarray], x0: float, sigma: float,
 
 
 def gauss_fit_e(x: Union[float, np.ndarray], x0: float, fwhm: float,
-                amp: float, ears: float, expo: float) -> Union[float, np.ndarray]:
+                amp: float, ears: float, expo: float
+                ) -> Union[float, np.ndarray]:
     """
     Gaussian fit with a shape factor and ears
 
@@ -956,7 +975,8 @@ def gauss_fit_e(x: Union[float, np.ndarray], x0: float, fwhm: float,
     return 1 - g1 + g2
 
 
-def fwhm_value(sigma: Union[float, np.ndarray] = 1.0) -> Union[float, np.ndarray]:
+def fwhm_value(sigma: Union[float, np.ndarray] = 1.0
+              ) -> Union[float, np.ndarray]:
     """
     Get the Full-width-half-maximum value from the sigma value (~2.3548)
 
@@ -1226,7 +1246,8 @@ def rot_broad(wvl: np.ndarray, flux: np.ndarray, epsilon: float, vsini: float,
     # Calculate the broadening profile
     xvec = dl / dlmax
     indi0 = np.where(np.abs(xvec) < 1.0)[0]
-    bprof[indi0] = c1 * np.sqrt(1 - xvec[indi0] ** 2) + c2 * (1 - xvec[indi0] ** 2)
+    bprof[indi0] = (c1 * np.sqrt(1 - xvec[indi0] ** 2)
+                   + c2 * (1 - xvec[indi0] ** 2))
     # Correct the normalization for numeric accuracy
     # The integral of the function is normalized, however, especially in the
     # case of mild broadening (compared to the wavelength resolution), the
@@ -1284,8 +1305,9 @@ def smart_blaze_norm(wavegrid: np.ndarray, blaze: np.ndarray,
     :param wavegrid: np.ndarray, the wavegrid for the blaze to normalize
     :param blaze: np.ndarray, the blaze to normalize
     :param nth_deg: int, the degree of the polynomial to fit to
-    :param bad_domain: list, optional, the domain of the bad points to normalize
-                       in form of [[start1, end1], [start2, end2], ...]
+    :param bad_domain: list, optional, the domain of the bad points to
+                       normalize in form of [[start1, end1], [start2,
+                       end2], ...]
 
     :return: np.ndarray, the normalized blaze
     """
@@ -1420,7 +1442,8 @@ def _apply_filter_fast(data: np.ndarray, coeffs: np.ndarray,
     # Pad with reflection
     padded = np.pad(data, half_window, mode='reflect')
 
-    # Convolve (flip coeffs because np.convolve does correlation-style indexing)
+    # Convolve (flip coeffs because np.convolve does correlation-style
+    # indexing)
     result = np.convolve(padded, coeffs[::-1], mode='valid')
 
     return result

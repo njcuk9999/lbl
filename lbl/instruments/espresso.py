@@ -20,6 +20,7 @@ from lbl.core import base_classes
 from lbl.core import io
 from lbl.core import math as mp
 from lbl.instruments import default
+from lbl.instruments import eso
 
 # =============================================================================
 # Define variables
@@ -39,7 +40,7 @@ log = io.log
 # =============================================================================
 # Define ESPRESSO class
 # =============================================================================
-class Espresso(Instrument):
+class Espresso(eso.ESOInstrument, Instrument):
     def __init__(self, params: base_classes.ParamDict,
                  args: base_classes.ParamDict):
         # call to super function
@@ -138,10 +139,11 @@ class Espresso(Instrument):
         # define the reference wavelength used in the slope fitting in nm
         self.param_set('COMPIL_SLOPE_REF_WAVE', 650, source=func_name)
         # define the name of the sample wave grid file (saved to the calib dir)
-        self.param_set('SAMPLE_WAVE_GRID_FILE', self.default_sample_wave_name, 
+        self.param_set('SAMPLE_WAVE_GRID_FILE', self.default_sample_wave_name,
                        source=func_name)
-        # define the FP reference string that defines that an FP observation was
-        #    a reference (calibration) file - should be a list of strings
+        # define the FP reference string that defines that an FP
+        #    observation was a reference (calibration) file - should be a
+        #    list of strings
         # Question: Check DRP TYPE for STAR,FP file
         self.param_set('FP_REF_LIST', ['STAR,WAVE,FP'], source=func_name)
         # define the FP standard string that defines that an FP observation
@@ -404,7 +406,9 @@ class Espresso(Instrument):
             return None
         # if we have a file defined use it
         if filename is not None:
-            blaze = io.load_fits(filename, kind='blaze fits file')
+            blaze, head = io.load_fits(filename, kind='blaze fits file',
+                                       primary_header=True)
+            blaze = self.zeros_as_nan(blaze, head)
             # load wave (we have to modify the blaze)
             sci_wave = self.get_wave_solution(science_file)
             # the blaze is not expressed as a flux density but the science
@@ -540,7 +544,9 @@ class Espresso(Instrument):
         #   default blaze of the setup (Instrument.blaze_path)
         abspath = self.blaze_path(calib_directory, blaze_file)
         # read blaze file (data and header)
-        blaze = io.load_fits(abspath, kind='blaze fits file')
+        blaze, head = io.load_fits(abspath, kind='blaze fits file',
+                                   primary_header=True)
+        blaze = self.zeros_as_nan(blaze, head)
         # load wave (we have to modify the blaze)
         sci_wave = self.get_wave_solution(science_file)
         # the blaze is not expressed as a flux density but the science spectrum
@@ -626,7 +632,9 @@ class Espresso(Instrument):
         :return: np.ndarray, the wave map. Shape = (num orders x num pixels)
         """
         # load wave map
-        wavemap = io.load_fits(science_filename, kind='wavemap', extnum=4)
+        wavemap, head = io.load_fits(science_filename, kind='wavemap',
+                                     extnum=4, primary_header=True)
+        wavemap = self.zeros_as_nan(wavemap, head)
         # ---------------------------------------------------------------------
         # Espresso wave solution is in Angstrom - convert to nm for consistency
         wavemap = wavemap / 10.0

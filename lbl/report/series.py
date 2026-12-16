@@ -9,8 +9,13 @@ lbl.core.simbad for the systemic velocity, imported when asked for).
 """
 import functools
 import os
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
+
+from lbl.core import base_classes
+
+LblException = base_classes.LblException
 
 #: the columns that LBL always writes, and their role
 TIME = 'rjd'
@@ -37,7 +42,7 @@ AIRMASS = ('AIRMASS', 'HIERARCH ESO TEL AIRM START',
 
 
 @functools.lru_cache(maxsize=64)
-def systemic_velocity(star):
+def systemic_velocity(star: str) -> Optional[float]:
     """SIMBAD's systemic velocity of a star [km/s] (lbl.core.simbad: any
     spelling, LBL's suffixes off), or None when SIMBAD has none, does not
     know the star, or cannot be asked. With it, the velocity series is
@@ -55,7 +60,9 @@ def systemic_velocity(star):
     return float(found['rv'])
 
 
-def column(table, name, default=None):
+def column(table: Dict[str, Any],
+           name: Optional[Union[str, List[str], Tuple[str, ...]]],
+           default: Any = None) -> Any:
     """A column of the .rdb as floats, or `default` if it is not there.
     `name` can be a sequence of names: the first one present."""
     if isinstance(name, (tuple, list)):
@@ -71,7 +78,7 @@ def column(table, name, default=None):
         return default
 
 
-def read_rdb(path):
+def read_rdb(path: str) -> Dict[str, np.ndarray]:
     """An LBL .rdb, as a dictionary of columns.
 
     The numeric columns become arrays of floats, the others arrays of
@@ -81,7 +88,7 @@ def read_rdb(path):
     with open(path, 'r', encoding='utf-8') as handle:
         lines = [line.rstrip('\n') for line in handle if line.strip()]
     if len(lines) < 3:
-        raise ValueError('%s holds no rows' % path)
+        raise LblException('%s holds no rows' % path)
     names = lines[0].split('\t')
     rows = [line.split('\t') for line in lines[2:]]
     out = dict()
@@ -94,13 +101,15 @@ def read_rdb(path):
     return out
 
 
-def has_telluric(table):
+def has_telluric(table: Dict[str, Any]) -> bool:
     """Has the telluric correction run on this series?"""
     return WATER in table and np.isfinite(np.asarray(
         table[WATER], dtype=float)).any()
 
 
-def extremes(values, names=('best', 'median', 'worst')):
+def extremes(values: np.ndarray,
+             names: Tuple[str, str, str] = ('best', 'median', 'worst')
+             ) -> Dict[str, int]:
     """The indices of the smallest, the median and the largest.
 
     This is what the report shows of the telluric correction: one exposure
@@ -118,7 +127,8 @@ def extremes(values, names=('best', 'median', 'worst')):
             names[2]: int(order[-1])}
 
 
-def spectrum_path(table, index, science_dir):
+def spectrum_path(table: Dict[str, Any], index: int,
+                   science_dir: Optional[str]) -> Optional[str]:
     """The spectrum behind a row of the .rdb, or None.
 
     THE NAME IN THE .rdb IS THAT OF THE LBL FILE, not that of the spectrum:

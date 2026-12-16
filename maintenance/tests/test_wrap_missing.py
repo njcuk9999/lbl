@@ -1,16 +1,16 @@
 """What lbl_compute needs and is not there, found by lbl_wrap before it runs
-(lbl_wrap._missing_for_compute): the templates of the science object and of
-the comparison, the comparison's mask, by the paths LBL's class gives them.
-The wrap makes them then, said, rather than lbl_compute stopping on them
-(RUN_LBL_TEMPLATE off, a template a PCA2D correction made again moved to
-superseded/)."""
+(lbl.science.wrap_steps.missing_for_compute): the templates of the
+science object and of the comparison, the comparison's mask, by the
+paths LBL's class gives them. The wrap makes them then, said, rather
+than lbl_compute stopping on them (RUN_LBL_TEMPLATE off, a template a
+PCA2D correction made again moved to superseded/)."""
 from astropy.table import Table
 
-from lbl.recipes import lbl_wrap
+from lbl.science import wrap_steps
 
 
 def _ask(data_dir, science, comparison):
-    return lbl_wrap._missing_for_compute(
+    return wrap_steps.missing_for_compute(
         {}, instrument="NIRPS_HE", data_dir=str(data_dir), data_source="ESO",
         data_type="SCIENCE", object_science=science,
         object_comparison=comparison, blaze_corrected=False, blaze_file=None)

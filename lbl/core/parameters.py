@@ -300,9 +300,9 @@ params.set(key='USE_NOISE_MODEL', value=False, source=__NAME__,
 # define the running size (in m/s) for the RMS calculation, default = 200km/s
 # hould be big enough to be representative of the noise but
 # small enough to be representative of variations through
-# the domain. For typical pRV instruments, can be kept as a gobal value, no need
-# to change it. If we ever go with a much coarser sampling, this value will need
-# to be adjusted.
+# the domain. For typical pRV instruments, can be kept as a gobal value,
+# no need to change it. If we ever go with a much coarser sampling, this
+# value will need to be adjusted.
 params.set(key='NOISE_SAMPLING_WIDTH', value=2e5, source=__NAME__,
            desc='Size of the running window (in m/s) for the RMS calculation.')
 
@@ -336,7 +336,8 @@ params.set(key='COMPUTE_FLAG_SPURIOUS_SIG', value=10, source=__NAME__,
 
 # define which bands to use for the clean CCF (see astro.ccf_regions)
 params.set(key='CCF_CLEAN_BANDS', value=None, source=__NAME__,
-           desc='which bands to use for the clean CCF (see astro.ccf_regions) ',
+           desc='which bands to use for the clean CCF (see '
+                'astro.ccf_regions) ',
            not_none=True)
 
 # define the minimum SNR for the rough CCF. Below that, the CCF is not
@@ -497,8 +498,9 @@ params.set('COMPIL_FRAC_TIME_MEAS', 0.1, source=__NAME__,
 
 # define a threshold based on the fraction on time a line as been measured
 params.set('COMPIL_FORCE_SIGMA_PER_LINE', False, source=__NAME__,
-           desc='Force the per-line dispersion to match uncertainties. In other'
-                'words, the per-line (vrad-median(vrad))/svrad will be forced '
+           desc='Force the per-line dispersion to match uncertainties. In '
+                'other words, the per-line (vrad-median(vrad))/svrad will '
+                'be forced '
                 'to a median value of 1 if True. This causes a degradation of '
                 'performances by 5-10% for SPIRou but makes the svrad more '
                 'representative of the expected dispersion in the timeseries.')
@@ -745,7 +747,8 @@ params.set(key='TELLUCLEAN_WAVE_LOWER', value=None, source=__NAME__,
 params.set(key='TELLUCLEAN_WAVE_UPPER', value=None, source=__NAME__,
            desc='the wave grid upper wavelength limit in nm', not_none=True)
 
-# Define the transmission threshold exp(-1) at which tellurics are uncorrectable
+# Define the transmission threshold exp(-1) at which tellurics are
+# uncorrectable
 params.set(key='TELLUCLEAN_TRANSMISSION_THRESHOLD', value=-1, source=__NAME__,
            desc='the transmission threshold exp(-1) at which tellurics '
                 'are uncorrectable', not_none=True)
@@ -826,7 +829,7 @@ params.set(key='PLANETS', value=False, source=__NAME__,
 #   are always measured as with True (their velocities carry the tellurics'
 #   imprint, which a star frame built on them would copy into the
 #   correction), and PCA2D corrects in passes whose star frame follows LBL's
-#   velocities whatever this says (lbl_wrap._pca2d_passes): it decides
+#   velocities whatever this says (lbl.pca2d.passes.run): it decides
 #   whether the corrected spectra's own template iterates
 params.set(key='SMALL_RV_SHIFT', value=True, source=__NAME__,
            desc='the star\'s velocity is taken as constant: the template '

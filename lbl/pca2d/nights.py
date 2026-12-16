@@ -27,16 +27,20 @@ from __future__ import annotations
 import datetime as _dt
 import os
 import re
+from typing import (Any, Callable, Dict, List, Optional, Sequence, Tuple,
+                    Union)
 
 import numpy as np
 from astropy.io import fits
 
 from lbl.core.astro import night_number, wrap_longitude  # noqa: F401
+from lbl.core.base_classes import LblPCA2DException
+
 from .logger import log
 
 #: the keyword of a cube's meta.fits that records the east longitude [deg]
 #:    of the observatory its nights were cut at (local mean noon there)
-LONGITUDE_KEY = "NIGHTLON"
+LONGITUDE_KEY = 'NIGHTLON'
 
 # <INSTRUMENT>.2023-01-20T08:42:08.941t.fits or
 # <INSTRUMENT>_2023-01-20T08_42_08_941_pp_...; never the date of an ESO
@@ -44,15 +48,16 @@ LONGITUDE_KEY = "NIGHTLON"
 # r.NIRPS.ADP.2025-04-11T12-47-13.918_S2D_BLAZE_TCORR_A.fits), which is the
 # day the archive processed it: every exposure would be one night
 _STAMP = re.compile(
-    r"(?<!ADP\.)(\d{4})-(\d{2})-(\d{2})T(\d{2})[:_](\d{2})[:_](\d{2})")
+    r'(?<!ADP\.)(\d{4})-(\d{2})-(\d{2})T(\d{2})[:_](\d{2})[:_](\d{2})')
 
 
-def timestamp_from_name(path: str):
+def timestamp_from_name(path: str) -> Optional[_dt.datetime]:
     """UT timestamp parsed out of a filename, or None if it is not there."""
     match = _STAMP.search(os.path.basename(path))
     if match is None:
         return None
-    year, month, day, hour, minute, second = (int(v) for v in match.groups())
+    year, month, day, hour, minute, second = (
+        int(component) for component in match.groups())
     try:
         return _dt.datetime(year, month, day, hour, minute, second)
     except ValueError:
@@ -82,7 +87,7 @@ def night_label(stamp: _dt.datetime, longitude) -> str:
     return (_J2000.date() + _dt.timedelta(days=night - _J2000_JD)).isoformat()
 
 
-def config_longitude(config):
+def config_longitude(config: Optional[Dict[str, Any]]) -> Optional[float]:
     """The east longitude [deg] of the observatory of a PCA2D configuration's
     instrument (lbl.instrument and lbl.data_source, else input.instrument),
     the site of its EARTH_LOCATION (lbl.core.astro.observatory_longitude);
@@ -90,34 +95,34 @@ def config_longitude(config):
     a resolved_config.yaml is enough."""
     if not config:
         return None
-    block = config.get("lbl") or {}
-    name = block.get("instrument") or (config.get("input") or {}).get(
-        "instrument")
-    if name in (None, "", "None"):
+    block = config.get('lbl') or {}
+    name = block.get('instrument') or (config.get('input') or {}).get(
+        'instrument')
+    if name in (None, '', 'None'):
         return None
     from lbl.core.astro import observatory_longitude
-    source = block.get("data_source")
-    return observatory_longitude(str(name), None if source in (None, "", "None")
-                                 else str(source))
+    source = block.get('data_source')
+    source = None if source in (None, '', 'None') else str(source)
+    return observatory_longitude(str(name), source)
 
 
-def cube_longitude(cube):
+def cube_longitude(cube: Union[str, Any]) -> Optional[float]:
     """The east longitude [deg] a cube's nights were cut at, as its meta.fits
     records it (LONGITUDE_KEY), or None for a cube that records none (built
     before nights were cut at local noon, or by hand). `cube` is the cube's
     folder or its meta table."""
     meta = cube
     if isinstance(cube, str):
-        path = os.path.join(cube, "meta.fits")
+        path = os.path.join(cube, 'meta.fits')
         if not os.path.exists(path):
             return None
         value = fits.getheader(path, 1).get(LONGITUDE_KEY)
     else:
-        value = (getattr(meta, "meta", None) or {}).get(LONGITUDE_KEY)
+        value = (getattr(meta, 'meta', None) or {}).get(LONGITUDE_KEY)
     return None if value is None else float(value)
 
 
-def record_longitude(meta, config):
+def record_longitude(meta: Any, config: Optional[Dict[str, Any]]) -> Any:
     """Write the configuration's longitude into a cube's meta table
     (LONGITUDE_KEY), which _save_cache writes with it: what every later
     stage reads the cube's nights by when no configuration is given. Nothing
@@ -128,7 +133,9 @@ def record_longitude(meta, config):
     return meta
 
 
-def run_longitude(config=None, cube=None, need=None):
+def run_longitude(config: Optional[Dict[str, Any]] = None,
+                  cube: Optional[Union[str, Any]] = None,
+                  need: Optional[str] = None) -> Optional[float]:
     """The longitude a stage after the cube groups exposures into nights by:
     the configuration's instrument's (config_longitude), else what the cube
     records (cube_longitude). Stops when the two disagree, since the cube's
@@ -141,39 +148,44 @@ def run_longitude(config=None, cube=None, need=None):
     recorded = cube_longitude(cube) if cube is not None else None
     if longitude is not None and recorded is not None and abs(
             wrap_longitude(longitude - recorded)) > 1e-6:
-        raise SystemExit(
-            "the cube %s was cut into nights at local noon at east longitude"
-            " %.4f, and the configuration's instrument is at %.4f: they are"
-            " not the same observatory" % (cube, recorded, longitude))
-    if longitude is not None and recorded is None and isinstance(cube, str) \
-            and _stacked(cube):
-        log("the cube %s records no night longitude: it was coadded into"
-            " nights before LBL cut them at local noon, and its nights may"
-            " not be the ones regrouped here; rebuild it" % cube, "warn")
+        emsg = ('the cube {0} was cut into nights at local noon at east'
+                ' longitude {1:.4f}, and the'
+                " configuration's instrument is at"
+                ' {2:.4f}: they are not the same observatory')
+        eargs = [cube, recorded, longitude]
+        raise SystemExit(emsg.format(*eargs))
+    if (longitude is not None and recorded is None
+            and isinstance(cube, str) and _stacked(cube)):
+        log(f'the cube {cube} records no night longitude: it was coadded'
+            ' into nights before LBL cut them at local noon, and its'
+            ' nights may not be the ones regrouped here; rebuild it',
+            'warn')
     if longitude is None:
         longitude = recorded
     if longitude is None and need:
-        raise SystemExit(
-            "%s groups the exposures into nights, cut at local noon at the"
-            " observatory, and nothing names it: give the configuration"
-            " (--config) whose lbl.instrument names the instrument, or a cube"
-            " that records its longitude (%s in its meta.fits)"
-            % (need, LONGITUDE_KEY))
+        emsg = ('{0} groups the exposures into nights, cut at local noon'
+                ' at the observatory, and nothing names it: give the'
+                ' configuration (--config) whose lbl.instrument names'
+                ' the instrument, or a cube that records its longitude'
+                ' ({1} in its meta.fits)')
+        eargs = [need, LONGITUDE_KEY]
+        raise SystemExit(emsg.format(*eargs))
     return longitude
 
 
 def _stacked(cube: str) -> bool:
     """Whether a cube's rows coadd several exposures (n_exposures)."""
-    path = os.path.join(cube, "meta.fits")
+    path = os.path.join(cube, 'meta.fits')
     if not os.path.exists(path):
         return False
     from astropy.table import Table
     meta = Table.read(path)
-    return ("n_exposures" in meta.colnames and len(meta)
-            and int(max(meta["n_exposures"])) > 1)
+    return ('n_exposures' in meta.colnames and len(meta)
+            and int(max(meta['n_exposures'])) > 1)
 
 
-def _stamp_from_header(path: str, extension: int) -> _dt.datetime | None:
+def _stamp_from_header(path: str,
+                       extension: int) -> Optional[_dt.datetime]:
     """The UT start of an exposure from its headers: DATE-OBS (or DATE_OBS)
     of the extension given, else of the primary header (APERO writes it in
     every extension of a t.fits, ESO in the primary header of an S2D
@@ -185,7 +197,7 @@ def _stamp_from_header(path: str, extension: int) -> _dt.datetime | None:
         except Exception:                               # noqa: BLE001
             continue
     for header in headers:
-        value = header.get("DATE-OBS") or header.get("DATE_OBS")
+        value = header.get('DATE-OBS') or header.get('DATE_OBS')
         if value is None:
             continue
         try:
@@ -194,7 +206,7 @@ def _stamp_from_header(path: str, extension: int) -> _dt.datetime | None:
             continue
     for header in headers:
         try:
-            mjd = float(header.get("MJD-OBS"))
+            mjd = float(header.get('MJD-OBS'))
         except (TypeError, ValueError):
             continue
         if np.isfinite(mjd):
@@ -202,12 +214,12 @@ def _stamp_from_header(path: str, extension: int) -> _dt.datetime | None:
     return None
 
 
-def header_bjd(path: str):
+def header_bjd(path: str) -> Optional[float]:
     """The exposure's BJD, from its headers, or None."""
     try:
         with fits.open(path) as hdulist:
             for hdu in hdulist[:2]:
-                value = hdu.header.get("BJD")
+                value = hdu.header.get('BJD')
                 try:
                     value = float(value)
                 except (TypeError, ValueError):
@@ -219,7 +231,10 @@ def header_bjd(path: str):
     return None
 
 
-def frame_bervs(files, bervs, orbits, velocities=None):
+def frame_bervs(
+        files: List[str], bervs: Sequence[Optional[float]], orbits: Any,
+        velocities: Optional[Dict[str, float]] = None
+) -> Sequence[Optional[float]]:
     """The BERVs as the star's frame sees them: composed with the star's
     velocity, a free fit's (registration.velocities, by file name) or that
     of its companions (registration.orbits), as readers.star_frame does for
@@ -230,7 +245,7 @@ def frame_bervs(files, bervs, orbits, velocities=None):
         return bervs
     from lbl.science import planets
     from .grids import C_KMS
-    out = []
+    out: List[Optional[float]] = []
     for path, berv in zip(files, bervs):
         name = os.path.basename(str(path))
         if berv is None:
@@ -248,23 +263,30 @@ def frame_bervs(files, bervs, orbits, velocities=None):
     return out
 
 
-def bundle_settings(inp: dict):
+def bundle_settings(
+        inp: Optional[Dict[str, Any]]
+) -> Optional[Dict[str, float]]:
     """input.bundle_minutes, bundle_berv and bundle_max, or None when none is
     set: the limits a night is cut by, within a night, into bundles."""
-    out = {}
-    for key, name in (("bundle_minutes", "minutes"), ("bundle_berv", "berv"),
-                      ("bundle_max", "max")):
+    out: Dict[str, float] = {}
+    for key, name in (('bundle_minutes', 'minutes'), ('bundle_berv', 'berv'),
+                      ('bundle_max', 'max')):
         value = (inp or {}).get(key)
-        if value in (None, "", False):
+        if value in (None, '', False):
             continue
         value = float(value)
         if value <= 0:
-            raise ValueError("input.%s must be positive, not %r" % (key, value))
+            raise LblPCA2DException(
+                f'input.{key} must be positive, not {value!r}')
         out[name] = value
     return out or None
 
 
-def split_nights(stamps, labels, bundle, bervs=None):
+def split_nights(
+        stamps: Sequence[_dt.datetime], labels: List[str],
+        bundle: Optional[Dict[str, float]],
+        bervs: Optional[Sequence[Optional[float]]] = None
+) -> List[str]:
     """Cut each night into bundles, in time order. Returns the new labels.
 
     A bundle opens at an exposure and takes the next ones of the same night
@@ -281,14 +303,16 @@ def split_nights(stamps, labels, bundle, bervs=None):
     """
     if not bundle:
         return list(labels)
-    minutes = bundle.get("minutes")
-    berv_span = bundle.get("berv")
-    most = bundle.get("max")
-    out = []
-    index = {}
-    open_ = None                       # (night, start stamp, bervs, count)
-    for i, (stamp, night) in enumerate(zip(stamps, labels)):
-        berv = bervs[i] if bervs is not None else None
+    minutes = bundle.get('minutes')
+    berv_span = bundle.get('berv')
+    most = bundle.get('max')
+    out: List[Tuple[str, int]] = []
+    index: Dict[str, int] = {}
+    # (night, start stamp, bervs, count)
+    open_: Optional[Tuple[str, _dt.datetime, List[Optional[float]],
+                          int]] = None
+    for exposure_it, (stamp, night) in enumerate(zip(stamps, labels)):
+        berv = bervs[exposure_it] if bervs is not None else None
         fits_in = open_ is not None and open_[0] == night
         if fits_in and minutes is not None:
             fits_in = (stamp - open_[1]).total_seconds() <= 60.0 * minutes
@@ -303,31 +327,36 @@ def split_nights(stamps, labels, bundle, bervs=None):
             index[night] = index.get(night, -1) + 1
             open_ = (night, stamp, [berv], 1)
         out.append((night, index[night]))
-    split = {night for night, k in out if k > 0}
-    return [("%s#%02d" % (night, k)) if night in split else night
-            for night, k in out]
+    split = {night for night, dim_bundle in out if dim_bundle > 0}
+    return [(f'{night}#{dim_bundle:02d}') if night in split else night
+            for night, dim_bundle in out]
 
 
-def row_unit(source) -> str:
+def row_unit(source: Any) -> str:
     """What a coadded row of a cube is, in words: "bundles" when its nights
     were cut (their labels carry a #), "nights" otherwise. `source` is the
     cube's meta table, or its folder."""
     meta = source
     if isinstance(source, str):
-        path = os.path.join(source, "meta.fits")
+        path = os.path.join(source, 'meta.fits')
         if not os.path.exists(path):
-            return "nights"
+            return 'nights'
         from astropy.table import Table
         meta = Table.read(path)
-    names = getattr(meta, "colnames", None) or []
-    if meta is None or "night" not in names:
-        return "nights"
-    return "bundles" if any("#" in str(v) for v in meta["night"]) else "nights"
+    names = getattr(meta, 'colnames', None) or []
+    if meta is None or 'night' not in names:
+        return 'nights'
+    return ('bundles' if any('#' in str(var_label) for var_label
+                              in meta['night']) else 'nights')
 
 
-def group_files(files: list[str], stack: bool, extension: int = 0,
-                bundle=None, orbits=None, velocities=None, berv_of=None,
-                longitude=None):
+def group_files(
+        files: List[str], stack: bool, extension: int = 0,
+        bundle: Optional[Dict[str, float]] = None, orbits: Any = None,
+        velocities: Optional[Dict[str, float]] = None,
+        berv_of: Optional[Callable[[str], float]] = None,
+        longitude: Optional[float] = None
+) -> Tuple[List[str], List[str]]:
     """Sort files chronologically and label each with its output group.
 
     Returns (files, labels). With stack = False every file is its own group, so
@@ -341,61 +370,67 @@ def group_files(files: list[str], stack: bool, extension: int = 0,
     never read here from the headers.
     """
     if stack and longitude is None:
-        raise RuntimeError(
-            "nightly stacking cuts the nights at local noon at the"
-            " observatory, and nothing names it: lbl.instrument in the"
-            " configuration names the instrument, whose EARTH_LOCATION gives"
-            " the site")
+        raise LblPCA2DException(
+            'nightly stacking cuts the nights at local noon at the'
+            ' observatory, and nothing names it: lbl.instrument in the'
+            ' configuration names the instrument, whose EARTH_LOCATION gives'
+            ' the site')
     stamps = [timestamp_from_name(path) for path in files]
-    missing = [i for i, s in enumerate(stamps) if s is None]
+    missing = [index_it for index_it, stamp_it in enumerate(stamps)
+               if stamp_it is None]
     if missing:
-        log("%d filenames carry no timestamp; reading their headers instead"
-            % len(missing), "warn")
-        for i in missing:
-            stamps[i] = _stamp_from_header(files[i], extension)
+        log(f'{len(missing)} filenames carry no timestamp; reading their'
+            ' headers instead', 'warn')
+        for index_it in missing:
+            stamps[index_it] = _stamp_from_header(
+                files[index_it], extension)
 
-    known = [i for i, s in enumerate(stamps) if s is not None]
+    known = [index_it for index_it, stamp_it in enumerate(stamps)
+             if stamp_it is not None]
     if len(known) == len(files):
-        order = np.argsort([s.isoformat() for s in stamps])
-        files = [files[i] for i in order]
-        stamps = [stamps[i] for i in order]
+        order = np.argsort([stamp_it.isoformat() for stamp_it in stamps])
+        files = [files[index_it] for index_it in order]
+        stamps = [stamps[index_it] for index_it in order]
     elif stack:
-        raise RuntimeError(
-            "cannot group %d file(s) into nights: no timestamp in the filename "
-            "and no DATE-OBS or MJD-OBS in the headers, first %s"
-            % (len(files) - len(known),
-               files[next(i for i, s in enumerate(stamps) if s is None)])
+        raise LblPCA2DException(
+            f'cannot group {len(files) - len(known)} file(s) into nights:'
+            ' no timestamp in the filename and no DATE-OBS or MJD-OBS in'
+            ' the headers, first '
+            + str(files[next(index_it for index_it, stamp_it
+                              in enumerate(stamps) if stamp_it is None)])
         )
 
     if not stack:
-        return files, ["%06d" % i for i in range(len(files))]
+        return files, [f'{index_it:06d}' for index_it in range(len(files))]
 
-    labels = [night_label(s, longitude) for s in stamps]
+    labels = [night_label(stamp_it, longitude) for stamp_it in stamps]
     n_nights = len(set(labels))
-    log("nightly stacking: %d exposures over %d nights (%.1f per night),"
-        " cut at local noon at east longitude %.2f"
-        % (len(files), n_nights, len(files) / max(n_nights, 1),
-           wrap_longitude(longitude)), "value")
+    log(f'nightly stacking: {len(files)} exposures over {n_nights} nights'
+        f' ({len(files) / max(n_nights, 1):.1f} per night), cut at local'
+        f' noon at east longitude {wrap_longitude(longitude):.2f}', 'value')
     if bundle:
-        bervs = None
-        if bundle.get("berv") is not None:
+        bervs: Optional[Sequence[Optional[float]]] = None
+        if bundle.get('berv') is not None:
             if berv_of is None:
-                raise RuntimeError("input.bundle_berv: no way to have the"
-                                   " BERV of the files (LBL's instrument"
-                                   " profile)")
+                raise LblPCA2DException(
+                    'input.bundle_berv: no way to have the BERV of the '
+                    "files (LBL's instrument profile)")
             bervs = [berv_of(path) for path in files]
-            bad = [b is None or not np.isfinite(b) for b in bervs]
+            bad = [var_berv is None or not np.isfinite(var_berv)
+                   for var_berv in bervs]
             if any(bad):
-                raise RuntimeError(
-                    "input.bundle_berv: LBL's instrument profile gives no BERV"
-                    " for %d file(s), first %s" % (sum(bad),
-                                                   files[bad.index(True)]))
+                raise LblPCA2DException(
+                    "input.bundle_berv: LBL's instrument profile gives "
+                    f'no BERV for {sum(bad)} file(s), first '
+                    f'{files[bad.index(True)]}')
             bervs = frame_bervs(files, bervs, orbits, velocities)
         labels = split_nights(stamps, labels, bundle, bervs)
         n_groups = len(set(labels))
-        log("bundles within the nights (%s): %d exposures in %d bundles over"
-            " %d nights (%.1f exposures per bundle)" % (
-                ", ".join("%s %g" % (k, v) for k, v in sorted(bundle.items())),
-                len(files), n_groups, n_nights, len(files) / max(n_groups, 1)),
-            "value")
+        joined = ', '.join(f'{setting_name} {setting_value:g}'
+                            for setting_name, setting_value
+                            in sorted(bundle.items()))
+        log(f'bundles within the nights ({joined}): {len(files)} exposures'
+            f' in {n_groups} bundles over {n_nights} nights'
+            f' ({len(files) / max(n_groups, 1):.1f} exposures per bundle)',
+            'value')
     return files, labels

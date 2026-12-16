@@ -24,7 +24,7 @@ import sys
 # step aside. None when tqdm is absent, and then there are no bars to collide.
 try:
     from tqdm.auto import tqdm as _tqdm
-except ImportError:                                           # pragma: no cover
+except ImportError:                                       # pragma: no cover
     _tqdm = None
 
 #: pca2d's levels as LBL's logger names them
@@ -52,6 +52,6 @@ def log(message: str, level: str = "info") -> None:
         with _tqdm.external_write_mode(file=sys.stderr):
             for line in lines:
                 write(line)
-    else:                                                     # pragma: no cover
+    else:                                                 # pragma: no cover
         for line in lines:
             write(line)

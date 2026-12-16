@@ -1,4 +1,5 @@
-"""The star as a cubic B-spline, evaluated at every exposure's Doppler-shifted positions.
+"""The star as a cubic B-spline, evaluated at every exposure's
+Doppler-shifted positions.
 
 The two-frame fit carries its star-side vectors into each exposure's frame with
 a Lanczos kernel and updates the star basis from the diagonal of the normal
@@ -17,32 +18,35 @@ guard and the figures are the same with either shifter. Only the star's own
 representation and its update differ.
 """
 
+from typing import Any, Optional, Tuple, Union
+
 import numpy as np
 from scipy.linalg import LinAlgError, solve_banded, solveh_banded
 from scipy.ndimage import spline_filter1d
 
 
-def bspline3(u):
+def bspline3(u: Union[float, np.ndarray]) -> np.ndarray:
     """The cubic B-spline kernel: 2/3 at 0, 1/6 at +-1, zero from +-2."""
     u = np.abs(np.asarray(u, dtype=float))
     return np.where(u < 1.0, (4.0 - 6.0 * u ** 2 + 3.0 * u ** 3) / 6.0,
                     np.where(u < 2.0, (2.0 - u) ** 3 / 6.0, 0.0))
 
 
-def taps(p):
+def taps(p: float) -> Tuple[int, np.ndarray]:
     """(base, h) for a shift of p samples: out[m] = f(m - p), the convention of
     LanczosShifter, written sum_t h[t + 2] c[m - base + t] over t = -2..1."""
     base = int(np.floor(p))
     return base, bspline3(np.arange(-2, 2) + (p - base))
 
 
-def coefficients(values):
-    """B-spline coefficients whose spline passes through `values` at every sample."""
+def coefficients(values: np.ndarray) -> np.ndarray:
+    """B-spline coefficients whose spline passes through `values` at
+    every sample."""
     return spline_filter1d(np.atleast_2d(np.asarray(values, dtype=float)),
                            order=3, axis=-1, mode="mirror")
 
 
-def values(coeffs):
+def values(coeffs: np.ndarray) -> np.ndarray:
     """The spline at the samples themselves: (c[j-1] + 4 c[j] + c[j+1]) / 6."""
     c = np.atleast_2d(np.asarray(coeffs, dtype=float))
     out = 4.0 * c
@@ -51,7 +55,8 @@ def values(coeffs):
     return out / 6.0
 
 
-def evaluate(padded, pix, n, pad):
+def evaluate(padded: np.ndarray, pix: Union[float, np.ndarray], n: int,
+             pad: int) -> np.ndarray:
     """Each row's spline at m - p for every shift p in `pix`: (len(pix), K, n).
     `padded` is coefficients with `pad` zeros on either side."""
     pix = np.atleast_1d(pix)
@@ -67,38 +72,43 @@ def evaluate(padded, pix, n, pad):
 class SplineStar:
     """A shifter whose star side is a B-spline and whose data side is Lanczos.
 
-    prepare and carry, which every star-side vector goes through (the components
-    in the coefficient solve and in the models, the per-parity star spectra
-    carried to each row), evaluate the spline. rows, adjoint and diag_normal,
-    which carry data and weights into the star's frame (the median star spectra,
-    the gap guard), are the Lanczos shifter's, unchanged.
+    prepare and carry, which every star-side vector goes through (the
+    components in the coefficient solve and in the models, the
+    per-parity star spectra carried to each row), evaluate the spline.
+    rows, adjoint and diag_normal, which carry data and weights into the
+    star's frame (the median star spectra, the gap guard), are the
+    Lanczos shifter's, unchanged.
     """
 
     banded = True
     spline = True
 
-    def __init__(self, lanczos):
+    def __init__(self, lanczos: Any) -> None:
         self.inner = lanczos
         self.n = lanczos.n
         self.pad = lanczos.pad
 
-    def rows(self, arr, pix, desc=None):
+    def rows(self, arr: np.ndarray, pix: Union[float, np.ndarray],
+             desc: Optional[str] = None) -> np.ndarray:
         return self.inner.rows(arr, pix, desc=desc)
 
-    def adjoint(self, arr, pix, desc=None):
+    def adjoint(self, arr: np.ndarray, pix: Union[float, np.ndarray],
+                desc: Optional[str] = None) -> np.ndarray:
         return self.inner.adjoint(arr, pix, desc=desc)
 
-    def diag_normal(self, w, pix, desc=None):
+    def diag_normal(self, w: np.ndarray, pix: Union[float, np.ndarray],
+                     desc: Optional[str] = None) -> np.ndarray:
         return self.inner.diag_normal(w, pix, desc=desc)
 
-    def prepare(self, basis):
+    def prepare(self, basis: np.ndarray) -> np.ndarray:
         return np.pad(coefficients(basis), [(0, 0), (self.pad, self.pad)])
 
-    def carry(self, prepared, pix, threads=None):
+    def carry(self, prepared: np.ndarray, pix: Union[float, np.ndarray],
+              threads: Optional[int] = None) -> np.ndarray:
         return evaluate(prepared, pix, self.n, self.pad)
 
 
-def _solve(A, rhs, floor_frac):
+def _solve(A: np.ndarray, rhs: np.ndarray, floor_frac: float) -> np.ndarray:
     """The banded normal equations, A[d][j] = matrix[j, j + d], solved exactly.
     A knot whose diagonal is below floor_frac of the median is not constrained
     and comes back zero, as mstep's floor makes it."""
@@ -132,7 +142,9 @@ def _solve(A, rhs, floor_frac):
     return c
 
 
-def solve_components(resid, w, a, delta, pad, floor_frac=1e-2):
+def solve_components(resid: np.ndarray, w: np.ndarray, a: np.ndarray,
+                      delta: np.ndarray, pad: int,
+                      floor_frac: float = 1e-2) -> np.ndarray:
     """The star components that minimise chi2 exactly, given their amplitudes.
 
     `resid` is the data less everything but the star components, in each row's
@@ -140,8 +152,9 @@ def solve_components(resid, w, a, delta, pad, floor_frac=1e-2):
 
         (sum_n a_nk^2 E_n^T W_n E_n) c_k = sum_n a_nk E_n^T W_n r_n
 
-    with E_n the spline evaluated at row n's shift, a matrix of seven diagonals,
-    and r_n the residual less the components already solved. Returns the
+    with E_n the spline evaluated at row n's shift, a matrix of seven
+    diagonals, and r_n the residual less the components already solved.
+    Returns the
     components as values on the grid, made orthonormal as mstep leaves them.
     `resid` is consumed.
     """
@@ -169,7 +182,8 @@ def solve_components(resid, w, a, delta, pad, floor_frac=1e-2):
             # the next component sees the residual without this one
             padded = np.pad(c[None, :], [(0, 0), (pad, pad)])
             for i in range(n_rows):
-                resid[i] -= a[i, k] * evaluate(padded, delta[i:i + 1], n, pad)[0, 0]
+                shifted = evaluate(padded, delta[i:i + 1], n, pad)[0, 0]
+                resid[i] -= a[i, k] * shifted
     for i in range(n_comp):
         for j in range(i):
             out[i] -= np.dot(out[i], out[j]) * out[j]

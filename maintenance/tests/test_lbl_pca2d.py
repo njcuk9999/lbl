@@ -13,7 +13,7 @@ import sys
 
 import pytest
 
-from lbl.core.base_classes import LblException
+from lbl.core.base_classes import LblException, LblPCA2DException
 from lbl.recipes import lbl_pca2d
 
 
@@ -194,7 +194,7 @@ def test_n_star_counts_the_star_spectra_with_the_template():
     from lbl.pca2d.lblscan import parse_tag
     # 1: the template alone, not adjusted in depth; 2: one free component
     assert free_star_components(1) == 0 and free_star_components(2) == 1
-    with pytest.raises(ValueError, match='template'):
+    with pytest.raises(LblPCA2DException, match='template'):
         free_star_components(0)
     with pytest.raises(LblException, match='n_star = 0'):
         lbl_pca2d.settings(dict(n_star=0))
@@ -290,7 +290,7 @@ def test_a_frozen_basis_is_checked_against_the_grid_of_the_run(monkeypatch,
 
         def check_domain(self, domain):
             seen["domain"] = domain
-            raise ValueError("THE BASIS MUST BE REBUILT")
+            raise LblPCA2DException("THE BASIS MUST BE REBUILT")
     monkeypatch.setattr(pbasis, "load", lambda *args, **kwargs: Refused())
     assert lbl_pca2d.frozen_basis(dict(n_star=1), "SPIROU", "CADC",
                                   str(tmp_path)) is None

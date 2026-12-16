@@ -270,7 +270,8 @@ class Log:
 
 
 # Cache logger
-def cache_logger(message: str, levelnum: int, program: Union[str, None] = None):
+def cache_logger(message: str, levelnum: int,
+                 program: Union[str, None] = None):
     """
     Store message formated properly to cache (for return to lbl code)
 
@@ -423,7 +424,7 @@ class ConsoleHandler(logging.StreamHandler):
 # Custom formatter
 class ConsoleFormat(logging.Formatter):
 
-    def __init__(self, fmt: str = "%(levelno)s: %(msg)s", theme=None,
+    def __init__(self, fmt: str = '%(levelno)s: %(msg)s', theme=None,
                  program: Union[str, None] = None):
         # get colours
         self.cprint = Colors(theme=theme)
@@ -478,11 +479,12 @@ class ConsoleFormat(logging.Formatter):
         lines = record.getMessage().split('\n')
         if len(lines) > 1 and record.levelno != 999:
             results = []
-            for it, line in enumerate(lines):
+            for line_it, line in enumerate(lines):
                 one = copy.copy(record)
                 one.msg, one.args = line, None
-                if it < len(lines) - 1:
-                    one.exc_info, one.exc_text, one.stack_info = None, None, None
+                if line_it < len(lines) - 1:
+                    one.exc_info, one.exc_text, one.stack_info = (None, None,
+                                                                   None)
                 results.append(logging.Formatter.format(self, one))
             result = '\n'.join(results)
         else:

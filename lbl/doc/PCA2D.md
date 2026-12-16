@@ -13,7 +13,7 @@ in part of a real signal.
 
 The delivered spectra are measured as with `SMALL_RV_SHIFT = True`,
 whatever it says, and PCA2D corrects them in passes, each measured by LBL
-(`lbl_wrap._pca2d_passes`), whatever `SMALL_RV_SHIFT` says:
+(`lbl.pca2d.passes.run`), whatever `SMALL_RV_SHIFT` says:
 
 - **The first pass is on the BERV alone** (with the known orbits). The
   delivered spectra's velocities carry the tellurics' imprint where the

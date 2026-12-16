@@ -17,6 +17,7 @@ import pytest
 from astropy import constants
 from astropy.table import Table
 
+from lbl.core import base_classes
 from lbl.pca2d import cube as spcube
 from lbl.pca2d import nights
 from lbl.pca2d import reconstruct
@@ -79,7 +80,7 @@ def test_the_settings_are_checked():
     assert nights.bundle_settings({}) is None
     assert nights.bundle_settings({"bundle_minutes": None}) is None
     assert nights.bundle_settings({"bundle_minutes": 30}) == {"minutes": 30.0}
-    with pytest.raises(ValueError):
+    with pytest.raises(base_classes.LblPCA2DException):
         nights.bundle_settings({"bundle_berv": -1})
 
 

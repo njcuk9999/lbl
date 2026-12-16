@@ -9,7 +9,14 @@ Created on 2023-05-29 at 14:40
 
 @author: cook
 """
-from typing import List, Tuple
+import re
+from typing import Dict, List, Optional, Tuple
+
+from lbl.core import base_classes
+from lbl.core import parameters
+
+LblException = base_classes.LblException
+ParamDict = base_classes.ParamDict
 
 
 # =============================================================================
@@ -135,13 +142,14 @@ def wrap_longitude(longitude):
     :return: float, the same longitude in [-180, 180) [deg]
     """
     if longitude is None:
-        raise ValueError('no longitude: nights are cut at local noon at the '
-                         'observatory, and its longitude is needed (see '
-                         'lbl.core.astro.observatory_longitude)')
+        raise LblException('no longitude: nights are cut at local noon at '
+                           'the observatory, and its longitude is needed '
+                           '(see lbl.core.astro.observatory_longitude)')
     value = float(longitude)
     if value != value or value in (float('inf'), float('-inf')):
-        raise ValueError('the longitude {0!r} is not a finite number'
-                         ''.format(longitude))
+        emsg = 'the longitude {0!r} is not a finite number'
+        eargs = [longitude]
+        raise LblException(emsg.format(*eargs))
     return (value + 180.0) % 360.0 - 180.0
 
 
@@ -207,26 +215,29 @@ def site_longitude(site: str) -> float:
                 'downloads its registry (sites.json from data.astropy.org) '
                 'once and keeps it in {3}: run once with network access, or '
                 'check the name against '
-                'EarthLocation.get_site_names()').format(
-            key, type(exc).__name__, exc, cache)
-        raise ValueError(emsg) from exc
+                'EarthLocation.get_site_names()')
+        eargs = [key, type(exc).__name__, exc, cache]
+        raise LblException(emsg.format(*eargs)) from exc
     _SITE_LONGITUDES[key] = wrap_longitude(location.lon.to_value('deg'))
     return _SITE_LONGITUDES[key]
 
 
-#: the headers' names of an instrument that LBL spells otherwise
-#:    (lbl.instruments.select.InstDict): the TNG writes HARPN for HARPS-N
-INSTRUMENT_ALIASES = {'HARPN': 'HARPSN'}
-
 _INSTRUMENT_SITES = dict()
 
 
-def _family(name) -> str:
+def _family(name: str, aliases: Optional[Dict[str, str]] = None) -> str:
     """An instrument's family: NIRPS for NIRPS, NIRPS_HE and NIRPS_HA, SPIROU
-    for SPIRou, HARPSN for HARPS-N and HARPN, MAROONX for MAROON-X"""
-    import re
+    for SPIRou, HARPSN for HARPS-N and HARPN (its class's own ALIASES,
+    lbl.instruments.default.Instrument), MAROONX for MAROON-X
+
+    :param name: str, an instrument's name, as a header or LBL spells it
+    :param aliases: dict or None, the headers' names of a family mapped to
+                    LBL's own name for it; None takes none
+
+    :return: str, the family name
+    """
     family = re.sub(r'[^A-Z0-9]', '', str(name).upper().split('_')[0])
-    return INSTRUMENT_ALIASES.get(family, family)
+    return (aliases or dict()).get(family, family)
 
 
 def instrument_site(instrument: str, data_source=None) -> str:
@@ -246,18 +257,24 @@ def instrument_site(instrument: str, data_source=None) -> str:
            else str(data_source))
     if key in _INSTRUMENT_SITES:
         return _INSTRUMENT_SITES[key]
-    from lbl.core.base_classes import ParamDict
-    from lbl.core.parameters import params
     from lbl.instruments import select
+    # each instrument class names its own aliases (ALIASES,
+    #    lbl.instruments.default.Instrument): merge them all, rather than
+    #    keeping a copy of them here
+    aliases: Dict[str, str] = dict()
+    for sources in select.InstDict.values():
+        for inst_class in sources.values():
+            aliases.update(inst_class.ALIASES)
     names = [n for n in select.InstDict if n.upper() == key[0]]
     if not names:
         names = [n for n in select.InstDict
-                 if _family(n) == _family(instrument)]
+                 if _family(n, aliases) == _family(instrument, aliases)]
     if not names:
-        raise ValueError('LBL has no class for the instrument {0!r}: its '
-                         'observatory, where nights are cut at local noon, is '
-                         'unknown ({1})'.format(
-                             instrument, ', '.join(select.InstDict)))
+        emsg = ('LBL has no class for the instrument {0!r}: its '
+                'observatory, where nights are cut at local '
+                'noon, is unknown ({1})')
+        eargs = [instrument, ', '.join(select.InstDict)]
+        raise LblException(emsg.format(*eargs))
     sites = set()
     for name in names:
         sources = select.InstDict[name]
@@ -265,19 +282,21 @@ def instrument_site(instrument: str, data_source=None) -> str:
                   else list(sources))
         for source in wanted:
             if name.upper() == 'GENERIC':
-                raise ValueError('the Generic instrument has no site of its '
-                                 'own: give its parameters (EARTH_LOCATION) '
-                                 'rather than its name')
-            inst = sources[source](params.copy(), ParamDict())
+                raise LblException('the Generic instrument has no site of '
+                                   'its own: give its parameters '
+                                   '(EARTH_LOCATION) rather than its name')
+            inst = sources[source](parameters.params.copy(), ParamDict())
             site = inst.params['EARTH_LOCATION']
             if site in (None, ''):
-                raise ValueError('{0} ({1}) sets no EARTH_LOCATION'
-                                 ''.format(name, source))
+                emsg = '{0} ({1}) sets no EARTH_LOCATION'
+                eargs = [name, source]
+                raise LblException(emsg.format(*eargs))
             sites.add(str(site))
     if len(sites) > 1:
-        raise ValueError('the instrument {0!r} names several sites ({1}): '
-                         'give LBL\'s name and data source'.format(
-                             instrument, ', '.join(sorted(sites))))
+        emsg = ('the instrument {0!r} names several sites '
+                '({1}): give LBL\'s name and data source')
+        eargs = [instrument, ', '.join(sorted(sites))]
+        raise LblException(emsg.format(*eargs))
     _INSTRUMENT_SITES[key] = sites.pop()
     return _INSTRUMENT_SITES[key]
 
@@ -304,15 +323,16 @@ def observatory_longitude(instrument, data_source=None) -> float:
         if site in (None, ''):
             name = params.get('INSTRUMENT', None)
             if name in (None, ''):
-                raise ValueError('these parameters set no EARTH_LOCATION and '
-                                 'no INSTRUMENT: the observatory, where '
-                                 'nights are cut at local noon, is unknown')
+                raise LblException('these parameters set no EARTH_LOCATION '
+                                   'and no INSTRUMENT: the observatory, '
+                                   'where nights are cut at local noon, is '
+                                   'unknown')
             source = params.get('DATA_SOURCE', data_source)
             site = instrument_site(name, source)
         return site_longitude(site)
     if instrument in (None, '', '?'):
-        raise ValueError('no instrument named: the observatory, where nights '
-                         'are cut at local noon, is unknown')
+        raise LblException('no instrument named: the observatory, where '
+                           'nights are cut at local noon, is unknown')
     return site_longitude(instrument_site(instrument, data_source))
 
 

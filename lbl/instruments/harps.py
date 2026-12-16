@@ -19,6 +19,7 @@ from lbl.core import base_classes
 from lbl.core import io
 from lbl.core import math as mp
 from lbl.instruments import default
+from lbl.instruments import eso
 from lbl.instruments import essp
 
 # =============================================================================
@@ -40,6 +41,23 @@ log = io.log
 # Define HARPS class
 # =============================================================================
 class Harps(Instrument):
+    #: HARPS's two fibres, by their modes (HIERARCH ESO INS MODE): HAM and
+    #:    the high-efficiency EGGS, each alone or observed together with
+    #:    NIRPS ('+NIRPS'). The two have their own resolution and velocity
+    #:    zero point
+    MODES = (('HARPS', 'HARPS+NIRPS'), ('EGGS', 'EGGS+NIRPS'))
+
+    def drs_mode_is_secondary(self, mode: Any) -> bool:
+        """
+        Whether a HARPS mode (HIERARCH ESO INS MODE) is the EGGS fibre's:
+        'EGGS', or 'EGGS+NIRPS' when HARPS observes together with NIRPS
+
+        :param mode: the header's value (None when it has none)
+
+        :return: bool, True for EGGS, False for HAM or no mode
+        """
+        return str(mode or '').strip().upper().split('+')[0] == 'EGGS'
+
     def __init__(self, params: base_classes.ParamDict,
                  args: base_classes.ParamDict, name: str = None):
         # get the name
@@ -106,7 +124,7 @@ class Harps(Instrument):
         #    each alone or with NIRPS ('+NIRPS'). Two groups: PCA2D keeps the
         #    one most of the files are in
         self.param_set('PCA2D_DRS_MODES',
-                       [list(modes) for modes in base.HARPS_MODES],
+                       [list(modes) for modes in self.MODES],
                        source=func_name)
         # the windows of the PCA2D figures (centre:width in nm): the O2 B and
         #    gamma bands and water, near the middle of an order's blaze, and
@@ -410,7 +428,9 @@ class Harps(Instrument):
             return None
         # if we have a file defined use it
         if filename is not None:
-            blaze = io.load_fits(filename, kind='blaze fits file')
+            blaze, head = io.load_fits(filename, kind='blaze fits file',
+                                       primary_header=True)
+            blaze = self.zeros_as_nan(blaze, head)
             # load wave (we have to modify the blaze)
             sci_wave = self.get_wave_solution(science_file)
             # the blaze is not expressed as a flux density but the science spectrum
@@ -1107,7 +1127,7 @@ class Harps_ORIG(Harps):
 # Define HARPS ESO class
 # =============================================================================
 # noinspection PyPep8Naming
-class Harps_ESO(Harps):
+class Harps_ESO(eso.ESOInstrument, Harps):
     def __init__(self, params: base_classes.ParamDict,
                  args: base_classes.ParamDict, name: str = None):
         # get the name
@@ -1282,7 +1302,9 @@ class Harps_ESO(Harps):
         #   default blaze of the setup (Instrument.blaze_path)
         abspath = self.blaze_path(calib_directory, blaze_file)
         # read blaze file (data and header)
-        blaze = io.load_fits(abspath, kind='blaze fits file')
+        blaze, head = io.load_fits(abspath, kind='blaze fits file',
+                                   primary_header=True)
+        blaze = self.zeros_as_nan(blaze, head)
         # load wave (we have to modify the blaze)
         sci_wave = self.get_wave_solution(science_file)
         # the blaze is not expressed as a flux density but the science
@@ -1365,7 +1387,9 @@ class Harps_ESO(Harps):
         :return: np.ndarray, the wave map. Shape = (num orders x num pixels)
         """
         # load wave map
-        wavemap = io.load_fits(science_filename, extnum=4)
+        wavemap, head = io.load_fits(science_filename, extnum=4,
+                                     primary_header=True)
+        wavemap = self.zeros_as_nan(wavemap, head)
         # ---------------------------------------------------------------------
         # Espresso wave solution is in Angstrom - convert to nm for consistency
         wavemap = wavemap / 10.0

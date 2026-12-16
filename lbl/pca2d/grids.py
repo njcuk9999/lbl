@@ -18,16 +18,22 @@ pipeline rather than of any particular input file:
 
 from __future__ import annotations
 
+from typing import List, Optional, Sequence, Tuple, Union
+
 import numpy as np
 from astropy import constants
+
+from lbl.core.base_classes import LblPCA2DException
 
 from .logger import log
 
 C_KMS = constants.c.to("km/s").value
 
 
-def magic_grid(wave0: float, dv: float, wave_min: float, wave_max: float) -> np.ndarray:
-    """Log-uniform grid  lambda_i = wave0 * exp(i * dv / c), cropped to the band.
+def magic_grid(wave0: float, dv: float, wave_min: float, wave_max: float
+              ) -> np.ndarray:
+    """Log-uniform grid  lambda_i = wave0 * exp(i * dv / c), cropped to
+    the band.
 
     The anchor matters as much as the step: it is what makes two runs, two
     instruments' worth of reduction, or a t.fits and an s1d of the same
@@ -37,20 +43,21 @@ def magic_grid(wave0: float, dv: float, wave_min: float, wave_max: float) -> np.
     wave0 = float(wave0)
     step = float(dv) / C_KMS
     if step <= 0:
-        raise ValueError("domain.dv must be positive, got %r" % dv)
+        raise LblPCA2DException(f"domain.dv must be positive, got {dv}")
     first = int(np.ceil(np.log(float(wave_min) / wave0) / step))
     last = int(np.floor(np.log(float(wave_max) / wave0) / step))
     if last < first:
-        raise ValueError(
-            "empty grid: %.3f-%.3f nm at %.4f km/s from an anchor of %.3f nm"
-            % (wave_min, wave_max, dv, wave0)
-        )
+        emsg = ("empty grid: {0:.3f}-{1:.3f} nm at {2:.4f} km/s from an "
+                "anchor of {3:.3f} nm")
+        raise LblPCA2DException(emsg.format(wave_min, wave_max, dv, wave0))
+
     return wave0 * np.exp(step * np.arange(first, last + 1))
 
 
 def grid_dv(grid: np.ndarray) -> float:
     """Velocity step of a log-uniform grid, in km/s."""
-    return float(np.median(np.diff(np.log(np.asarray(grid, dtype=np.float64)))) * C_KMS)
+    log_grid = np.log(np.asarray(grid, dtype=np.float64))
+    return float(np.median(np.diff(log_grid)) * C_KMS)
 
 
 # --------------------------------------------------------------------------
@@ -64,7 +71,7 @@ def grid_dv(grid: np.ndarray) -> float:
 # grid convention shared with APERO), and a Doppler shift on it is atanh(v/c)
 # in ln lambda.
 
-def doppler(v_kms):
+def doppler(v_kms: Union[float, np.ndarray]) -> np.ndarray:
     """Wavelength ratio, received over emitted, for a velocity in km/s.
 
     sqrt((1 + v/c) / (1 - v/c)), positive v receding. Two shifts compose by
@@ -74,27 +81,35 @@ def doppler(v_kms):
     return np.sqrt((1.0 + beta) / (1.0 - beta))
 
 
-def log_shift(v_kms):
-    """ln(doppler(v)) = atanh(v/c): the shift in ln lambda, additive on a log grid."""
+def log_shift(v_kms: Union[float, np.ndarray]) -> np.ndarray:
+    """ln(doppler(v)) = atanh(v/c): the shift in ln lambda, additive on a
+    log grid."""
     return np.arctanh(np.asarray(v_kms, dtype=np.float64) / C_KMS)
 
 
-def velocity(log_ratio):
-    """Inverse of log_shift: the velocity, in km/s, of a ln wavelength ratio."""
+def velocity(log_ratio: Union[float, np.ndarray]
+             ) -> Union[float, np.ndarray]:
+    """Inverse of log_shift: the velocity, in km/s, of a ln wavelength
+    ratio."""
     return C_KMS * np.tanh(log_ratio)
 
 
-def pixel_shift(v_kms, dv):
-    """The shift, in samples, of a velocity in km/s on a log grid of step dv."""
+def pixel_shift(v_kms: Union[float, np.ndarray],
+                 dv: float) -> np.ndarray:
+    """The shift, in samples, of a velocity in km/s on a log grid of step
+    dv."""
     return log_shift(v_kms) * C_KMS / float(dv)
 
 
-def shift_velocity(pixels, dv):
+def shift_velocity(pixels: Union[float, np.ndarray],
+                    dv: float) -> Union[float, np.ndarray]:
     """Inverse of pixel_shift: the velocity, in km/s, of a shift in samples."""
     return velocity(np.asarray(pixels, dtype=np.float64) * float(dv) / C_KMS)
 
 
-def band_mask(grid: np.ndarray, bands: dict, names=None):
+def band_mask(grid: np.ndarray, bands: dict,
+              names: Optional[Sequence[str]] = None
+              ) -> Tuple[np.ndarray, List[str]]:
     """Boolean mask of the grid columns inside the requested bands.
 
     Returns (mask, used) where `used` lists the bands that actually intersect
@@ -107,7 +122,8 @@ def band_mask(grid: np.ndarray, bands: dict, names=None):
     used, missing = [], []
     for name in (names if names else list(bands)):
         if name not in bands:
-            log("band '%s' is requested but not defined; ignored" % name, "warn")
+            wmsg = (f"band '{name}' is requested but not defined; ignored")
+            log(wmsg, "warn")
             continue
         low, high = [float(v) for v in bands[name]]
         inside = (grid >= low) & (grid <= high)
@@ -116,12 +132,14 @@ def band_mask(grid: np.ndarray, bands: dict, names=None):
             continue
         mask |= inside
         used.append(name)
-        log("band %s: %.1f-%.1f nm, %d grid columns" % (name, low, high, inside.sum()),
-            "value")
+        msg = "band {0}: {1:.1f}-{2:.1f} nm, {3} grid columns"
+        log(msg.format(name, low, high, inside.sum()), "value")
     if missing:
-        log("bands outside the grid, skipped: %s" % ", ".join(missing), "warn")
+        log("bands outside the grid, skipped: %s" % ", ".join(missing),
+            "warn")
     if not np.any(mask):
-        log("no band overlaps the grid; fitting on the whole domain instead", "warn")
+        log("no band overlaps the grid; fitting on the whole domain "
+            "instead", "warn")
         mask[:] = True
         used = ["<all>"]
     return mask, used
@@ -134,13 +152,15 @@ def band_mask(grid: np.ndarray, bands: dict, names=None):
 MAX_BERV_KMS = 31.0
 
 
-def parse_window(spec):
+def parse_window(spec: Union[str, float]) -> Tuple[float, float]:
     """(centre, width) in nm from 'centre:width'; a bare centre gets 2 nm."""
     centre, _, width = str(spec).partition(":")
     return float(centre), float(width or 2.0)
 
 
-def window_block(grid, centre, width, dv, kernel_halfwidth=8, spare=16):
+def window_block(grid: np.ndarray, centre: float, width: float, dv: float,
+                 kernel_halfwidth: int = 8, spare: int = 16
+                 ) -> Optional[Tuple[int, int]]:
     """(a0, b0): the contiguous grid columns a figure of this window needs.
 
     The window plus a margin wide enough that carrying the block by any BERV

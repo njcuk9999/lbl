@@ -1,7 +1,7 @@
 # lbl
 Line by line code for precision radial velocity described in [Artigau et al. 2022](https://www.doi.org/10.3847/1538-3881/ac7ce6)
 
-version 0.67.006 (2026-04-29)
+version 0.69.001 (2026-12-14)
 
 
 Compatible with:

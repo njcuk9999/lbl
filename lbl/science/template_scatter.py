@@ -66,7 +66,7 @@ from lbl.core import io
 from lbl.core import math as mp
 from lbl.core.gaussian_savgol import scatter_savgol
 from lbl.core import astro
-from lbl.science import apero
+from lbl.science import s1d
 
 # =============================================================================
 # Define variables
@@ -283,7 +283,7 @@ def read_orders(inst, science_files: List[str], load_science: Callable,
                 data.ref[io_] = np.log(np.nanmedian(wave[order]))
         # the s1d weights: the blaze, falling smoothly to zero at the order
         #   edges and where the blaze is under BLAZE_THRESHOLD
-        slope = apero._s1d_slopevector(inst.params, image, blazeimage)
+        slope = s1d._s1d_slopevector(inst.params, image, blazeimage)
         # the level of the whole spectrum, for the level of each order
         with np.errstate(invalid='ignore', divide='ignore'):
             full = image / blazeimage
@@ -291,8 +291,8 @@ def read_orders(inst, science_files: List[str], load_science: Callable,
         for io_, order in enumerate(orders):
             with np.errstate(invalid='ignore', divide='ignore'):
                 flux = image[order] / blazeimage[order]
-                good = (slope[order] > 0) & np.isfinite(flux) & \
-                    np.isfinite(wave[order]) & (wave[order] > 0)
+                good = ((slope[order] > 0) & np.isfinite(flux)
+                       & np.isfinite(wave[order]) & (wave[order] > 0))
             flux[~good] = np.nan
             if np.sum(good) < 10:
                 continue
@@ -324,8 +324,8 @@ def _cloud(data: OrderData, io_: int, shifts: np.ndarray):
     x = data.xobs[io_].astype(float) + data.ref[io_] + shifts[:, None]
     flux = data.flux[io_].astype(float)
     noise = data.noise[io_].astype(float)
-    good = np.isfinite(x) & np.isfinite(flux) & np.isfinite(noise) & \
-        (noise > 0)
+    good = (np.isfinite(x) & np.isfinite(flux) & np.isfinite(noise)
+           & (noise > 0))
     order = np.argsort(x[good], kind='stable')
     return (np.ascontiguousarray(x[good][order]),
             np.ascontiguousarray(flux[good][order]),
@@ -380,8 +380,8 @@ def fit_order(data: OrderData, io_: int, shifts: np.ndarray,
                           left=np.nan, right=np.nan)
         flux = data.flux[io_].astype(float)
         noise = data.noise[io_].astype(float)
-        with np.errstate(invalid='ignore', divide='ignore'), \
-                warnings.catch_warnings():
+        with (np.errstate(invalid='ignore', divide='ignore'),
+              warnings.catch_warnings()):
             # pixels with no spectrum (order edges) give all-NaN medians
             warnings.simplefilter('ignore', RuntimeWarning)
             resid = (flux - model) / noise
@@ -425,13 +425,14 @@ def spectrum_1d(inst, filename: str, load_science: Callable, blaze,
         image, blazeimage = inst.no_blaze_corr(image, wave)
     image = np.array(image, dtype=float)
     image[image == 0] = np.nan
-    slope = apero._s1d_slopevector(inst.params, image, blazeimage)
+    slope = s1d._s1d_slopevector(inst.params, image, blazeimage)
     waves, fluxes = [], []
     for order in range(image.shape[0]):
         with np.errstate(invalid='ignore', divide='ignore'):
             flux = image[order] / blazeimage[order]
-            good = (slope[order] > 0) & np.isfinite(flux) & \
-                np.isfinite(wave[order]) & (wave[order] > 0) & (flux > 0)
+            good = ((slope[order] > 0) & np.isfinite(flux)
+                   & np.isfinite(wave[order]) & (wave[order] > 0)
+                   & (flux > 0))
         if np.sum(good) < 10:
             continue
         level = np.nanmedian(flux[good])
@@ -470,10 +471,11 @@ def fill_box(inst, science_files: List[str], load_science: Callable, blaze,
     try:
         m_wavemap, m_spectrum = general.get_stellar_models(inst, model_dir)
     except Exception as exc:                              # noqa: BLE001
-        log.warning('Velocities of the spectra: no PHOENIX model for the '
-                    'CCF ({0}): {1} spectra without a velocity in {2}'.format(
-                        exc, len(missing),
-                        velocity_box.path(data_dir, objname)))
+        msg = ('Velocities of the spectra: no PHOENIX model for the '
+               'CCF ({0}): {1} spectra without a velocity in {2}')
+        margs = [exc, len(missing),
+                 velocity_box.path(data_dir, objname)]
+        log.warning(msg.format(*margs))
         return box
     reference, entries, ccf_v = None, dict(), []
     for it in tqdm(missing, desc='CCF of the spectra against the model',
@@ -491,12 +493,15 @@ def fill_box(inst, science_files: List[str], load_science: Callable, blaze,
             this_berv = (float(berv[it]) if berv is not None
                          else float(inst.get_berv(hdr)))
         except Exception as exc:                          # noqa: BLE001
-            log.warning('CCF of {0} against the model failed: {1}'.format(
-                name, exc))
+            msg = 'CCF of {0} against the model failed: {1}'
+            margs = [name, exc]
+            log.warning(msg.format(*margs))
             continue
         if not signif > 5:
-            log.warning('CCF of {0} against the model: a peak at {1:.1f} '
-                        'sigma only, not kept'.format(name, signif))
+            msg = ('CCF of {0} against the model: a peak at {1:.1f} '
+                   'sigma only, not kept')
+            margs = [name, signif]
+            log.warning(msg.format(*margs))
             continue
         vstar = velocity_box.star_velocity(1000.0 * vel, this_berv)
         ccf_v.append(vstar)
@@ -508,10 +513,11 @@ def fill_box(inst, science_files: List[str], load_science: Callable, blaze,
     if entries or systemic is not None:
         velocity_box.update(data_dir, objname, entries, 'ccf',
                             systemic=systemic)
-    log.general('Velocities of the spectra: {0} of {1} measured by a CCF '
-                'against the PHOENIX model, in {2}'.format(
-                    len(entries), len(missing),
-                    velocity_box.path(data_dir, objname)))
+    msg = ('Velocities of the spectra: {0} of {1} measured by a CCF '
+           'against the PHOENIX model, in {2}')
+    margs = [len(entries), len(missing),
+             velocity_box.path(data_dir, objname)]
+    log.general(msg.format(*margs))
     return velocity_box.read_start(data_dir, objname)
 
 
@@ -550,9 +556,10 @@ def start_velocities(inst, science_files: List[str], load_science: Callable,
     counts = ', '.join('{0} {1}'.format(int(np.sum(found['by'] == kind)), kind)
                        for kind in ('lbl', 'template', 'ccf')
                        if np.any(found['by'] == kind))
-    log.general('Velocities of the spectra: the passes start from the box '
-                '({0}; {1} without), systemic velocity {2:.3f} km/s'.format(
-                    counts, int(np.sum(~found['found'])), sysvel / 1000.0))
+    msg = ('Velocities of the spectra: the passes start from the box '
+           '({0}; {1} without), systemic velocity {2:.3f} km/s')
+    margs = [counts, int(np.sum(~found['found'])), sysvel / 1000.0]
+    log.general(msg.format(*margs))
     return start, sysvel
 
 
@@ -597,12 +604,12 @@ def measure_velocities(data: OrderData, fits: Dict[int, Dict[str, Any]],
         for io_, fit in fits.items():
             if fit is None:
                 continue
-            ok = np.isfinite(fit['derivs'][:, 0]) & \
-                np.isfinite(fit['derivs'][:, 1])
+            ok = (np.isfinite(fit['derivs'][:, 0])
+                 & np.isfinite(fit['derivs'][:, 1]))
             if np.sum(ok) < 10:
                 continue
-            x = data.xobs[io_, ifile].astype(float) + data.ref[io_] + \
-                shifts[ifile]
+            x = (data.xobs[io_, ifile].astype(float) + data.ref[io_]
+                + shifts[ifile])
             flux = data.flux[io_, ifile].astype(float)
             noise = data.noise[io_, ifile].astype(float)
             good = np.isfinite(x) & np.isfinite(flux) & np.isfinite(noise)
@@ -670,8 +677,8 @@ def measure_velocities(data: OrderData, fits: Dict[int, Dict[str, Any]],
                 errors[ifile] = C_MS * step_err
             if steps_taken is not None:
                 steps_taken[ifile] = nstep
-            limit = BOUCHY_TOLERANCE * step_err \
-                if np.isfinite(step_err) else 0.0
+            limit = (BOUCHY_TOLERANCE * step_err
+                    if np.isfinite(step_err) else 0.0)
             if abs(step) <= limit or abs(step) * C_MS < BOUCHY_FLOOR:
                 converged = True
                 break
@@ -681,8 +688,9 @@ def measure_velocities(data: OrderData, fits: Dict[int, Dict[str, Any]],
     if unconverged:
         msg = ('Velocities of the spectra: {0} of {1} still moving after {2} '
                'Bouchy steps (spectra {3})')
-        log.warning(msg.format(len(unconverged), nfiles, BOUCHY_MAX_STEPS,
-                               ', '.join(str(i + 1) for i in unconverged)))
+        margs = [len(unconverged), nfiles, BOUCHY_MAX_STEPS,
+                 ', '.join(str(i + 1) for i in unconverged)]
+        log.warning(msg.format(*margs))
     # a feature displaced by +shift in ln(wavelength) is a velocity
     #   c tanh(shift) to add to the star's
     return C_MS * np.tanh(delta)
@@ -720,21 +728,24 @@ def _log_velocities(sci_table: Dict[str, Any], rv0: np.ndarray,
     its number, file, time, velocity less the median and uncertainty"""
     names = [os.path.basename(str(f)) for f in sci_table.get('FILENAME', [])]
     median = np.nanmedian(rv0)
-    log.general('Velocities of the spectra (Bouchy 2001 pixel by pixel, '
-                'mixture model), less their median {0:.1f} m/s:'.format(
-                    median))
+    msg = ('Velocities of the spectra (Bouchy 2001 pixel by pixel, '
+           'mixture model), less their median {0:.1f} m/s:')
+    margs = [median]
+    log.general(msg.format(*margs))
     for it in range(len(rv0)):
         name = names[it] if it < len(names) else ''
         when = ('MJD {0:.5f}'.format(times[it]) if np.isfinite(times[it])
                 else '')
-        log.general('\t{0:4d}/{1}  {2}  {3}  {4:+9.2f} +- {5:6.2f} m/s'
-                    .format(it + 1, len(rv0), name, when, rv0[it] - median,
-                            rv_err[it]))
+        msg = '\t{0:4d}/{1}  {2}  {3}  {4:+9.2f} +- {5:6.2f} m/s'
+        margs = [it + 1, len(rv0), name, when, rv0[it] - median,
+                 rv_err[it]]
+        log.general(msg.format(*margs))
     good = np.isfinite(rv0)
-    log.general('Velocities of the spectra: rms {0:.2f} m/s, median '
-                'uncertainty {1:.2f} m/s, {2} spectra'.format(
-                    float(np.nanstd(rv0[good])),
-                    float(np.nanmedian(rv_err)), int(good.sum())))
+    msg = ('Velocities of the spectra: rms {0:.2f} m/s, median '
+           'uncertainty {1:.2f} m/s, {2} spectra')
+    margs = [float(np.nanstd(rv0[good])),
+             float(np.nanmedian(rv_err)), int(good.sum())]
+    log.general(msg.format(*margs))
 
 
 def _plot_velocities(inst, data: OrderData, fits: Dict[int, Any],
@@ -760,8 +771,8 @@ def _plot_velocities(inst, data: OrderData, fits: Dict[int, Any],
             x = (data.xobs[io_].astype(float) + data.ref[io_]
                  + shifts[:, None])
             flux = data.flux[io_].astype(float)
-            epoch = times if np.isfinite(times).any() else \
-                np.arange(1, len(rv0) + 1, dtype=float)
+            epoch = (times if np.isfinite(times).any()
+                    else np.arange(1, len(rv0) + 1, dtype=float))
             colour = np.broadcast_to(np.asarray(epoch, dtype=float)[:, None],
                                      x.shape)
             good = np.isfinite(x) & np.isfinite(flux) & np.isfinite(colour)
@@ -791,8 +802,10 @@ def _plot_velocities(inst, data: OrderData, fits: Dict[int, Any],
             steps_per_pass=steps_per_pass, within=within, nsig=nsig,
             need=need)
     except Exception as exc:                                  # noqa: BLE001
-        log.warning('the plot of the template\'s velocities was not made: '
-                    '{0}'.format(exc))
+        msg = ('the plot of the template\'s velocities was not made: '
+               '{0}')
+        margs = [exc]
+        log.warning(msg.format(*margs))
 
 
 def build(inst, science_files: List[str], load_science: Callable, blaze,
@@ -853,7 +866,8 @@ def build(inst, science_files: List[str], load_science: Callable, blaze,
     wave0 = inst.get_wave_solution(science_files[-1], image0, hdr0)
     nord, npix = wave0.shape
     with np.errstate(invalid='ignore', divide='ignore'):
-        pix_ms = np.nanmedian(np.gradient(wave0, axis=1) / wave0, axis=1) * C_MS
+        pix_ms = C_MS * np.nanmedian(np.gradient(wave0, axis=1) / wave0,
+                                     axis=1)
     hp_pix = np.full(nord, 101, dtype=int)
     good = np.isfinite(pix_ms) & (pix_ms > 0)
     hp_pix[good] = np.clip(params['HP_WIDTH'] * 1000 / pix_ms[good], 11,
@@ -864,8 +878,8 @@ def build(inst, science_files: List[str], load_science: Callable, blaze,
     msg = ('BSD template (BERV Spectral Drizzle) from the pixels of {0} '
            'spectra: {1} orders, '
            'window FWHM {2:.2f} km/s, {3} passes, {4} orders read at a time')
-    log.info(msg.format(nfiles, nord, fit_params['fwhm'] * C_MS / 1e3, niter,
-                        chunk))
+    margs = [nfiles, nord, fit_params['fwhm'] * C_MS / 1e3, niter, chunk]
+    log.info(msg.format(*margs))
     sci_table = dict()
     # -------------------------------------------------------------------------
     # the velocities of the spectra: on the orders around
@@ -892,14 +906,16 @@ def build(inst, science_files: List[str], load_science: Callable, blaze,
                 data.flux[io_][~in_bands(observed)] = np.nan
             kept = np.isfinite(data.flux).sum() / max(1, np.isfinite(
                 data.xobs).sum())
-            log.general('Velocities of the spectra: on the pixels within the '
-                        'photometric bands (TEMPLATE_RV_ORDERS = bands), {0} '
-                        'of the {1} orders, {2:.0f} % of their pixels'.format(
-                            len(reg), nord, 100 * kept))
+            msg = ('Velocities of the spectra: on the pixels within the '
+                   'photometric bands (TEMPLATE_RV_ORDERS = bands), {0} '
+                   'of the {1} orders, {2:.0f} % of their pixels')
+            margs = [len(reg), nord, 100 * kept]
+            log.general(msg.format(*margs))
         else:
-            log.general('Velocities of the spectra: on {0} of the {1} orders '
-                        '(TEMPLATE_RV_ORDERS = {2})'.format(len(reg), nord,
-                                                            which))
+            msg = ('Velocities of the spectra: on {0} of the {1} orders '
+                   '(TEMPLATE_RV_ORDERS = {2})')
+            margs = [len(reg), nord, which]
+            log.general(msg.format(*margs))
         changes, within = [], []
         rv_err = np.full(nfiles, np.nan)
         # the start: the velocities of the object's box (a CCF against the
@@ -947,16 +963,18 @@ def build(inst, science_files: List[str], load_science: Callable, blaze,
             msg = ('Velocities of the spectra, pass {0}: change RMS {1:.1f} '
                    'm/s (all of them {4:+.1f} m/s, the template\'s frame), '
                    '{2:.1f} % of them within {3:g} sigma')
-            log.general(msg.format(ite + 1, sig, 100 * frac, nsig, common))
+            margs = [ite + 1, sig, 100 * frac, nsig, common]
+            log.general(msg.format(*margs))
             if frac >= need:
                 converged = True
                 break
         if not converged:
-            log.warning('Velocities of the spectra: {0:.1f} % within {1:g} '
-                        'sigma after {2} passes, not the {3:.0f} % asked '
-                        '(TEMPLATE_RV_CONV_FRAC)'.format(
-                            100 * within[-1] if within else 0.0, nsig, npass,
-                            100 * need))
+            msg = ('Velocities of the spectra: {0:.1f} % within {1:g} '
+                   'sigma after {2} passes, not the {3:.0f} % asked '
+                   '(TEMPLATE_RV_CONV_FRAC)')
+            margs = [100 * within[-1] if within else 0.0, nsig, npass,
+                     100 * need]
+            log.warning(msg.format(*margs))
         times, time_label = _times(sci_table, nfiles)
         _log_velocities(sci_table, rv0, rv_err, times, time_label)
         sci_table['VSYS_ERR'] = np.array(rv_err)
@@ -1010,8 +1028,8 @@ def build(inst, science_files: List[str], load_science: Callable, blaze,
             if not np.isfinite(scale) or scale <= 0:
                 continue
             derivs, errs = fit['derivs'] * scale, fit['errs'] * scale
-            ok = np.all(np.isfinite(derivs), axis=1) & \
-                np.all(np.isfinite(errs), axis=1) & (weight > 0)
+            ok = (np.all(np.isfinite(derivs), axis=1)
+                 & np.all(np.isfinite(errs), axis=1) & (weight > 0))
             weight = np.where(ok, weight, 0.0)
             derivs = np.where(ok[:, None], derivs, 0.0)
             errs = np.where(ok[:, None], errs, 0.0)
@@ -1037,8 +1055,8 @@ def build(inst, science_files: List[str], load_science: Callable, blaze,
         out[name] = values[:, 0]
         out['e' + name] = errors[:, 0]
         for k in range(NDERIV + 1):
-            out['savgol_fluxes']['{0}_savgol_d{1}'.format(name, k)] = \
-                values[:, k]
+            key_name = '{0}_savgol_d{1}'.format(name, k)
+            out['savgol_fluxes'][key_name] = values[:, k]
         # the uncertainty of the first derivative, for the mask's lines
         if not key:
             out['savgol_fluxes']['eflux_savgol_d1'] = errors[:, 1]

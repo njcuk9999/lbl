@@ -1818,8 +1818,8 @@ def compute_rv(inst: InstrumentsType, sci_iteration: int,
         if not np.isfinite(rv_mean):
             emsg = ('No line has a valid velocity (iteration {0}, {1} lines '
                     'with a finite dv)')
-            raise LblNoValidLines(emsg.format(iteration + 1,
-                                              np.sum(np.isfinite(dv))))
+            eargs = [iteration + 1, np.sum(np.isfinite(dv))]
+            raise LblNoValidLines(emsg.format(*eargs))
 
         # update rv_mean value with the response curve from template.
         #    An rv_mean value is always under-estimated in absolute value but
@@ -4116,7 +4116,8 @@ def sysvel_reference(lo: float, hi: float, m_wavemap: np.ndarray,
     for band in (astro.bands if bands is None else bands):
         inband |= (grid >= band.minimum) & (grid <= band.maximum)
     if not inband.any():
-        raise ValueError('the template has no sample in a photometric band')
+        raise LblException('the template has no sample in a photometric '
+                           'band')
     model -= np.mean(model)
     return dict(grid=grid, step=step, model=model, inband=inband,
                 window=window)
@@ -4153,8 +4154,8 @@ def sysvel_ccf(t_wave: np.ndarray, t_flux: np.ndarray,
     bad = gap | (np.abs(tmpl) > SYSVEL_CLIP) | ~reference['inband']
     tmpl[bad] = 0.0
     if not np.any(~bad):
-        raise ValueError('the spectrum has no usable sample in a '
-                         'photometric band')
+        raise LblException('the spectrum has no usable sample in a '
+                           'photometric band')
     tmpl[~bad] -= np.mean(tmpl[~bad])
     model = reference['model']
     size = 1 << int(np.ceil(np.log2(2 * grid.size)))

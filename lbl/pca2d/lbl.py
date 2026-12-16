@@ -48,24 +48,26 @@ from __future__ import annotations
 
 import os
 import sys
+from typing import Dict, List, Optional, Tuple
 
 import yaml
 
 from .logger import log
 
-STEPS = ("telluclean", "template", "mask", "compute", "compile")
+STEPS = ('telluclean', 'template', 'mask', 'compute', 'compile')
 
-def teff_keys(config: dict) -> list:
+def teff_keys(config: Dict) -> List:
     """Where the target's effective temperature is written, in the order they
     are tried: the KW_TEMPERATURE of the instrument's LBL class (in
     input.header_keys). LBL needs the number and does not read it from
     anywhere itself: it stops with "Teff is require. Please add OBJECT_TEFF
     to config". When the file has it, it is read there."""
-    keys = ((config.get("input") or {}).get("header_keys") or {}).get("teff")
+    keys = ((config.get('input') or {}).get('header_keys') or {}).get('teff')
     return list(keys or [])
 
 
-def teff_from_header(path: str, keys):
+def teff_from_header(path: str, keys: List[str]
+                     ) -> Tuple[Optional[float], Optional[str]]:
     """(teff, keyword) from the first of `keys` that carries a number."""
     from .io import robust_open
 
@@ -74,7 +76,7 @@ def teff_from_header(path: str, keys):
             for key in keys:
                 for hdu in hdulist:
                     value = hdu.header.get(key)
-                    if value in (None, "", "None"):
+                    if value in (None, '', 'None'):
                         continue
                     try:
                         number = float(value)
@@ -87,7 +89,8 @@ def teff_from_header(path: str, keys):
     return None, None
 
 
-def resolve_teff(config: dict, files) -> tuple:
+def resolve_teff(config: Dict,
+                 files: List[str]) -> Tuple[Optional[float], str]:
     """The Teff LBL will be given, and where it came from.
 
     `auto`, the default, reads it from the spectra, for the same reason the
@@ -97,34 +100,37 @@ def resolve_teff(config: dict, files) -> tuple:
     against it out loud, because disagreeing with the file is a thing worth
     doing deliberately and not by accident.
     """
-    asked = (config.get("lbl") or {}).get("teff", "auto")
+    asked = (config.get('lbl') or {}).get('teff', 'auto')
     keys = teff_keys(config)
     header, key = (teff_from_header(files[0], keys) if files
                    else (None, None))
 
-    if isinstance(asked, str) and asked.strip().lower() == "auto":
+    if isinstance(asked, str) and asked.strip().lower() == 'auto':
         if header is None:
-            log("lbl.teff is `auto` and %s in the header of %s. LBL needs a"
-                " Teff to choose the stellar model its mask comes from: put a"
-                " number in lbl.teff."
-                % ("none of %s is" % ", ".join(keys) if keys else
-                   "the instrument names no keyword for it (KW_TEMPERATURE),"
-                   " so nothing is",
-                   os.path.basename(files[0]) if files else "the spectra"),
-                "warn")
-            return None, "nowhere"
-        return header, "%s in the header" % key
+            msg = ('lbl.teff is `auto` and {} in the header of {}. LBL'
+                   ' needs a Teff to choose the stellar model its mask'
+                   ' comes from: put a number in lbl.teff.')
+            margs = [
+                'none of {} is'.format(', '.join(keys)) if keys else
+                'the instrument names no keyword for it'
+                ' (KW_TEMPERATURE), so nothing is',
+                os.path.basename(files[0]) if files else 'the spectra']
+            log(msg.format(*margs), 'warn')
+            return None, 'nowhere'
+        return header, '{} in the header'.format(key)
     if asked is None:
-        return None, "unset"
+        return None, 'unset'
     value = float(asked)
     if header is not None and abs(header - value) > 1.0:
-        log("lbl.teff says %.0f K and %s in the header says %.0f K. The config"
-            " wins, which is what it is for, but one of the two is wrong."
-            % (value, key, header), "warn")
-    return value, "lbl.teff in the config"
+        msg = ('lbl.teff says {:.0f} K and {} in the header says {:.0f} K.'
+               ' The config wins, which is what it is for, but one of the'
+               ' two is wrong.')
+        margs = [value, key, header]
+        log(msg.format(*margs), 'warn')
+    return value, 'lbl.teff in the config'
 
 
-def available():
+def available() -> Tuple[bool, str]:
     """(True, version) if the LBL package can be imported, (False, why) if not.
 
     This module is itself called lbl, so whenever the pca2d/ directory gets onto
@@ -137,56 +143,57 @@ def available():
         import lbl
     except Exception as exc:                                  # noqa: BLE001
         where = _what_lbl_resolves_to()
-        if where and os.path.basename(where) == "lbl.py":
-            return False, ("the name `lbl` resolves to %s, which is not the LBL"
-                           " package: its directory is on sys.path ahead of"
-                           " site-packages" % where)
+        if where and os.path.basename(where) == 'lbl.py':
+            return False, ('the name `lbl` resolves to {}, which is not the'
+                           ' LBL package: its directory is on sys.path ahead'
+                           ' of site-packages'.format(where))
         return False, str(exc)
-    if not hasattr(lbl, "__path__"):
-        return False, ("the name `lbl` resolves to %s, a single module and not"
-                       " the LBL package" % getattr(lbl, "__file__", "?"))
-    return True, getattr(lbl, "__version__", "unknown")
+    if not hasattr(lbl, '__path__'):
+        return False, ('the name `lbl` resolves to {}, a single module and'
+                       ' not the LBL package'.format(
+                           getattr(lbl, '__file__', '?')))
+    return True, getattr(lbl, '__version__', 'unknown')
 
 
-def _what_lbl_resolves_to():
+def _what_lbl_resolves_to() -> Optional[str]:
     """The file the name `lbl` would be imported from on the current path."""
     import importlib.util
     try:
-        spec = importlib.util.find_spec("lbl")
+        spec = importlib.util.find_spec('lbl')
     except (ImportError, ValueError):
         return None
-    return getattr(spec, "origin", None) if spec else None
+    return getattr(spec, 'origin', None) if spec else None
 
 
-def chosen(config: dict = None) -> dict:
+def chosen(config: Optional[Dict] = None) -> Dict:
     """The LBL that measures: the package PCA2D is part of, in the
     environment it is installed in (LBL's installation steps say how to make
     it). {ok, detail, where}: detail is LBL's version when ok and why not
     otherwise; where is the folder of the LBL package."""
-    _ = config
-    ok, detail = available()
+    unused_config = config
+    import_ok, detail = available()
     where = None
-    if ok:
+    if import_ok:
         import lbl
         where = os.path.dirname(os.path.abspath(lbl.__file__))
-    return dict(ok=ok, detail=detail, where=where)
+    return dict(ok=import_ok, detail=detail, where=where)
 
 
-def say_chosen(code: dict) -> str:
+def say_chosen(code: Dict) -> str:
     """One line for the log: which LBL, from where."""
-    if code["ok"]:
-        return "LBL %s from %s" % (code["detail"], code["where"])
-    return "LBL cannot be imported: %s" % code["detail"]
+    if code['ok']:
+        return 'LBL {} from {}'.format(code['detail'], code['where'])
+    return 'LBL cannot be imported: {}'.format(code['detail'])
 
 
-def how_to_get(code: dict) -> str:
+def how_to_get(code: Dict) -> str:
     """What to do about an LBL that cannot be imported."""
-    _ = code
+    unused_code = code
     return ("Run PCA2D in the environment LBL is installed in, as LBL's"
-            " installation steps describe.")
+            ' installation steps describe.')
 
 
-def profile(config: dict) -> tuple:
+def profile(config: Dict) -> Tuple[str, str, str]:
     """(instrument, data_source) as LBL spells them, and where they came from.
 
     The configuration's lbl.instrument and lbl.data_source, as a wrap names
@@ -194,24 +201,25 @@ def profile(config: dict) -> tuple:
     this wrongly is not an error, LBL would read the files with another
     class and return velocities.
     """
-    block = config.get("lbl") or {}
-    name = block.get("instrument")
-    source = block.get("data_source")
+    block = config.get('lbl') or {}
+    name = block.get('instrument')
+    source = block.get('data_source')
     if name and source:
-        return str(name), str(source), "the configuration"
+        return str(name), str(source), 'the configuration'
     raise SystemExit(
-        "no LBL instrument for this run: lbl.instrument and lbl.data_source"
+        'no LBL instrument for this run: lbl.instrument and lbl.data_source'
         " name it in the configuration, or --instrument and --data-source on"
         " the command line, as a wrap's INSTRUMENT and DATA_SOURCE do")
 
 
-def object_names(config: dict, object_name: str, tag: str) -> tuple:
+def object_names(config: Dict, object_name: str,
+                 tag: str) -> Tuple[str, str]:
     """The names the two runs go under in the LBL tree, before and after."""
-    suffix = str((config.get("lbl") or {}).get("suffix") or "_PCA2D_{tag}")
+    suffix = str((config.get('lbl') or {}).get('suffix') or '_PCA2D_{tag}')
     return object_name, object_name + suffix.format(tag=tag)
 
 
-def corrected_files(corrdir: str) -> list:
+def corrected_files(corrdir: str) -> List[str]:
     """The corrected spectra in a folder, and nothing that merely looks like one.
 
     A name starting with a dot is skipped. On a disk that cannot store
@@ -222,7 +230,7 @@ def corrected_files(corrdir: str) -> list:
     if not os.path.isdir(corrdir):
         return []
     return sorted(os.path.join(corrdir, name) for name in os.listdir(corrdir)
-                  if name.endswith(".fits") and not name.startswith("."))
+                  if name.endswith('.fits') and not name.startswith('.'))
 
 
 def can_link(folder: str) -> bool:
@@ -238,9 +246,9 @@ def can_link(folder: str) -> bool:
     os.makedirs(folder, exist_ok=True)
     # a folder that cannot even take a file is not this function's question:
     # a copy would fail there too, and mkstemp says so in its own words
-    handle, source = tempfile.mkstemp(prefix=".pca2d_probe_", dir=folder)
+    handle, source = tempfile.mkstemp(prefix='.pca2d_probe_', dir=folder)
     os.close(handle)
-    probe = source + ".link"
+    probe = source + '.link'
     try:
         os.symlink(source, probe)
         return os.path.islink(probe)
@@ -255,34 +263,37 @@ def can_link(folder: str) -> bool:
                     pass
 
 
-def link_mode(data_dir: str, asked: str = "symlink") -> tuple:
+def link_mode(data_dir: str,
+             asked: Optional[str] = 'symlink') -> Tuple[str, Optional[str]]:
     """(mode, reason) for putting spectra in `data_dir`/science.
 
     `asked` is lbl.link. A copy is always possible; a link only where the disk
     can hold one, and where it cannot the answer is a copy and the reason says
     why. The reason is None when the answer is what was asked.
     """
-    asked = str(asked or "symlink")
-    if asked == "copy":
-        return "copy", None
-    science = os.path.join(data_dir, "science")
+    asked = str(asked or 'symlink')
+    if asked == 'copy':
+        return 'copy', None
+    science = os.path.join(data_dir, 'science')
     if can_link(science):
-        return "symlink", None
+        return 'symlink', None
     # on Windows the refusal is usually the system's, not the disk's
-    if os.name == "nt":
-        return "copy", ("no symbolic link could be made in %s (Windows makes"
-                        " one only with developer mode on, in Settings, For"
-                        " developers, or for an administrator), so the"
-                        " spectra are COPIED into it: each one will be on"
-                        " that disk twice. Developer mode avoids that"
-                        % science)
-    return "copy", ("%s cannot hold a symbolic link (an exFAT disk cannot), so"
-                    " the spectra are COPIED into it: each one will be on that"
-                    " disk twice. An LBL folder on a disk that takes links, the"
-                    " internal one for instance, avoids that" % science)
+    if os.name == 'nt':
+        return 'copy', ('no symbolic link could be made in {} (Windows'
+                        ' makes one only with developer mode on, in'
+                        ' Settings, For developers, or for an'
+                        ' administrator), so the spectra are COPIED into'
+                        ' it: each one will be on that disk twice.'
+                        ' Developer mode avoids that'.format(science))
+    return 'copy', ('{} cannot hold a symbolic link (an exFAT disk cannot),'
+                    ' so the spectra are COPIED into it: each one will be'
+                    ' on that disk twice. An LBL folder on a disk that'
+                    ' takes links, the internal one for instance, avoids'
+                    ' that'.format(science))
 
 
-def link_spectra(files, target: str, mode: str = "symlink") -> tuple:
+def link_spectra(files: List[str], target: str,
+                 mode: str = 'symlink') -> Tuple[int, int, List[str]]:
     """Put `files` in `target` as symlinks (or copies).
 
     Returns (linked, kept, strangers): how many were made, how many were
@@ -315,7 +326,7 @@ def link_spectra(files, target: str, mode: str = "symlink") -> tuple:
             else:
                 kept += 1
                 continue
-        if mode == "copy":
+        if mode == 'copy':
             # the content and the dates, not the permissions: a read-only
             #   original would make a copy LBL's cleanup cannot delete on
             #   Windows
@@ -326,34 +337,35 @@ def link_spectra(files, target: str, mode: str = "symlink") -> tuple:
             os.symlink(os.path.abspath(path), destination)
         linked += 1
     strangers = sorted(name for name in os.listdir(target)
-                       if name.endswith(".fits") and name not in ours)
+                       if name.endswith('.fits') and name not in ours)
     return linked, kept, strangers
 
 
-def config_document(config: dict, data_dir: str, instrument: str,
-                    data_source: str, teff=None) -> dict:
+def config_document(config: Dict, data_dir: str, instrument: str,
+                    data_source: str,
+                    teff: Optional[float] = None) -> Dict:
     """The default LBL configuration, as LBL's own keys.
 
     Only keys LBL knows go in: it validates every one of them against its
     parameter table and refuses a file with a name it does not recognise, which
     is a good reason to write this from the code rather than by hand.
     """
-    block = config.get("lbl") or {}
+    block = config.get('lbl') or {}
     document = {
-        "INSTRUMENT": instrument,
-        "DATA_SOURCE": data_source,
-        "DATA_DIR": os.path.abspath(data_dir),
-        "DATA_TYPE": "SCIENCE",
+        'INSTRUMENT': instrument,
+        'DATA_SOURCE': data_source,
+        'DATA_DIR': os.path.abspath(data_dir),
+        'DATA_TYPE': 'SCIENCE',
         # LBL's per-instrument default is already '*.fits'. It is written out
         # because ours must match BOTH sets, and the corrected files are named
         # <stem>t_<M>-<N>.fits: a '*t.fits' glob would find the delivered
         # spectra and silently none of the corrected ones.
-        "INPUT_FILE": str(block.get("input_file") or "*.fits"),
+        'INPUT_FILE': str(block.get('input_file') or '*.fits'),
         # re-running must not redo the hours that are already on disk
-        "SKIP_DONE": True,
+        'SKIP_DONE': True,
     }
     if teff is not None:
-        document["OBJECT_TEFF"] = teff
+        document['OBJECT_TEFF'] = teff
     return document
 
 
@@ -362,32 +374,37 @@ def config_document(config: dict, data_dir: str, instrument: str,
 DTEMP_GRID = (3000, 3500, 4000, 4500, 5000, 5500, 6000)
 
 
-def dtemp_table(block: dict, teff=None) -> dict:
+def dtemp_table(block: Dict, teff: Optional[float] = None) -> Dict:
     """{'DTEMP<T>': 'temperature_gradient_<T>.fits'} for this star, or {}.
 
     lbl.dtemp 'auto' takes the grid temperature nearest the star's Teff, a
     number the one nearest that number, and false (or no Teff to go by)
     none at all.
     """
-    asked = block.get("dtemp", "auto")
-    if asked in (None, False) or str(asked).lower() in ("false", "none", "no"):
+    asked = block.get('dtemp', 'auto')
+    if asked in (None, False) or str(asked).lower() in ('false', 'none', 'no'):
         return {}
-    if str(asked).lower() == "auto":
+    if str(asked).lower() == 'auto':
         target = teff
     else:
         try:
             target = float(asked)
         except (TypeError, ValueError):
-            raise SystemExit("lbl.dtemp is %r: 'auto', a temperature in K, or"
-                             " false" % (asked,))
+            emsg = ("lbl.dtemp is {!r}: 'auto', a temperature in K,"
+                   ' or false')
+            eargs = [asked]
+            raise SystemExit(emsg.format(*eargs))
     if target is None:
         return {}
-    grid = min(DTEMP_GRID, key=lambda t: abs(t - float(target)))
-    return {"DTEMP%d" % grid: "temperature_gradient_%d.fits" % grid}
+    grid = min(DTEMP_GRID,
+              key=lambda candidate: abs(candidate - float(target)))
+    return {'DTEMP{}'.format(grid):
+           'temperature_gradient_{}.fits'.format(grid)}
 
 
-def runparams(config: dict, data_dir: str, instrument: str, data_source: str,
-              objects: list, config_file: str, teff=None) -> dict:
+def runparams(config: Dict, data_dir: str, instrument: str, data_source: str,
+              objects: List[str], config_file: str,
+              teff: Optional[float] = None) -> Dict:
     """The dict LBL's wrapper takes, with both objects in it.
 
     Every object is its own comparison, which is to say each builds its own
@@ -396,61 +413,63 @@ def runparams(config: dict, data_dir: str, instrument: str, data_source: str,
     what the correction removes is exactly what would differ between them.
     `lbl.template` overrides that for anyone who wants it anyway.
     """
-    block = config.get("lbl") or {}
-    steps = [str(s).strip().lower() for s in (block.get("steps") or [])]
-    unknown = [s for s in steps if s not in STEPS]
+    block = config.get('lbl') or {}
+    steps = [str(step_it).strip().lower()
+            for step_it in (block.get('steps') or [])]
+    unknown = [step_it for step_it in steps if step_it not in STEPS]
     if unknown:
-        raise SystemExit("unknown lbl.steps %s; known ones are %s"
-                         % (", ".join(unknown), ", ".join(STEPS)))
-    template = block.get("template")
+        emsg = 'unknown lbl.steps {}; known ones are {}'
+        eargs = [', '.join(unknown), ', '.join(STEPS)]
+        raise SystemExit(emsg.format(*eargs))
+    template = block.get('template')
     params = {
-        "INSTRUMENT": instrument,
-        "DATA_SOURCE": data_source,
-        "DATA_DIR": os.path.abspath(data_dir),
-        "CONFIG_FILE": os.path.abspath(config_file),
-        "DATA_TYPES": ["SCIENCE"] * len(objects),
-        "OBJECT_SCIENCE": list(objects),
-        "OBJECT_COMPARISON": [template or name for name in objects],
-        "OBJECT_TEFF": [teff] * len(objects),
+        'INSTRUMENT': instrument,
+        'DATA_SOURCE': data_source,
+        'DATA_DIR': os.path.abspath(data_dir),
+        'CONFIG_FILE': os.path.abspath(config_file),
+        'DATA_TYPES': ['SCIENCE'] * len(objects),
+        'OBJECT_SCIENCE': list(objects),
+        'OBJECT_COMPARISON': [template or name for name in objects],
+        'OBJECT_TEFF': [teff] * len(objects),
     }
     for step in STEPS:
-        params["RUN_LBL_%s" % step.upper()] = step in steps
+        params['RUN_LBL_{}'.format(step.upper())] = step in steps
     # SKIP_LBL_<step> is LBL's "leave what is already done alone", which is
     # what a second run of this stage wants: the template and the mask are
     # hours, and neither depends on anything this package changed.
-    for step in ("template", "mask", "compute", "compile"):
-        params["SKIP_LBL_%s" % step.upper()] = True
+    for step in ('template', 'mask', 'compute', 'compile'):
+        params['SKIP_LBL_{}'.format(step.upper())] = True
     # the same temperature table on both objects, so that the report can set
     # DTEMP delivered beside DTEMP corrected
     tables = dtemp_table(block, teff)
     if tables:
-        params["RESPROJ_TABLES"] = tables
+        params['RESPROJ_TABLES'] = tables
     # LBL'S REPORT, the one lbl/report writes after compile. It is true by
     # default in LBL as here: it costs a few seconds at the end of a run that
     # took minutes, and it is what says whether the run worked. Set to false
     # in the config when dozens of variants are chained and only the .rdb
     # files matter.
-    params["REPORT"] = bool(block.get("report", True))
+    params['REPORT'] = bool(block.get('report', True))
     return params
 
 
 RUNNER = '''#!/usr/bin/env python
-"""Run LBL on %(object)s, as delivered and as PCA2D corrected it (%(tag)s).
+"""Run LBL on {object}, as delivered and as PCA2D corrected it ({tag}).
 
 Written by lbl_pca2d, and left here to be read, edited and re-run by hand:
 an ordinary LBL wrap script, with one of the runparams dicts LBL users know
 per object. The settings that are not about which object is which live in
-%(config)s. Run it in the environment LBL is installed in:
+{config}. Run it in the environment LBL is installed in:
 
-    python %(script)s
+    python {script}
 """
 
 from lbl.recipes import lbl_wrap
-%(blocks)s
+{blocks}
 
 
 if __name__ == "__main__":
-%(main)s
+{main}
 '''
 
 #: what run_lbl.py says about the STRPCA dict, above it
@@ -460,18 +479,21 @@ STRPCA_NOTE = ("The star components past the first, as LBL RESPROJ tables"
                " velocities.")
 
 
-def _block(name, comment, params, upper=True):
+def _block(name: str, comment: str, params: Dict,
+          upper: bool = True) -> str:
     """One NAME = dict(...) of the runner, with its comment above it."""
     import textwrap
-    lines = ["", "", *("# " + line for line in textwrap.wrap(comment, 76)),
-             "%s = dict(" % name]
+    lines = ['', '', *('# ' + line for line in textwrap.wrap(comment, 76)),
+             '{} = dict('.format(name)]
     for key, value in params.items():
-        lines.append("    %s=%r," % (key.upper() if upper else key, value))
-    lines.append(")")
-    return "\n".join(lines)
+        lines.append('    {}={!r},'.format(
+            key.upper() if upper else key, value))
+    lines.append(')')
+    return '\n'.join(lines)
 
 
-def write_runner(path: str, runs: list, strpca, object_name: str, tag: str,
+def write_runner(path: str, runs: List[Tuple[str, str, Dict]],
+                 strpca: Optional[Dict], object_name: str, tag: str,
                  config_file: str) -> str:
     """The wrap script: one runparams dict per object, spelled one key a line.
 
@@ -485,38 +507,38 @@ def write_runner(path: str, runs: list, strpca, object_name: str, tag: str,
     # the first line of its own checking with "Must define key INSTRUMENT".
     blocks = [_block(name, comment, params) for name, comment, params in runs]
     if strpca:
-        blocks.append(_block("STRPCA", STRPCA_NOTE, strpca, upper=False))
+        blocks.append(_block('STRPCA', STRPCA_NOTE, strpca, upper=False))
     main = []
-    for name, _, _ in runs:
-        if name == "AFTER" and strpca:
-            main += ["    # its mask first: STRPCA is written in the rest frame"
-                     " the mask measures",
-                     "    lbl_wrap.main(dict(AFTER, RUN_LBL_COMPUTE=False,"
-                     " RUN_LBL_COMPILE=False))",
-                     "    # pca2d is part of LBL (lbl.pca2d): nothing to add"
-                     " to the path",
-                     "    from lbl.pca2d.lbltemplate import strpca_from",
+    for name, _comment, _params in runs:
+        if name == 'AFTER' and strpca:
+            main += ['    # its mask first: STRPCA is written in the rest'
+                     ' frame the mask measures',
+                     '    lbl_wrap.main(dict(AFTER, RUN_LBL_COMPUTE=False,'
+                     ' RUN_LBL_COMPILE=False))',
+                     '    # pca2d is part of LBL (lbl.pca2d): nothing to'
+                     ' add to the path',
+                     '    from lbl.pca2d.lbltemplate import strpca_from',
                      "    # after DTEMP, which has to stay first (see the"
                      " config's lbl.dtemp)",
                      '    AFTER["RESPROJ_TABLES"] = dict(AFTER.get('
                      '"RESPROJ_TABLES") or {}, **strpca_from(**STRPCA))']
-        main.append("    lbl_wrap.main(%s)" % name)
-    body = RUNNER % {
-        "object": object_name,
-        "tag": tag,
-        "script": os.path.abspath(path),
-        "config": os.path.basename(config_file),
-        "blocks": "".join(blocks),
-        "main": "\n".join(main) if main else "    pass",
-    }
-    with open(path, "w", encoding="utf-8") as handle:
+        main.append('    lbl_wrap.main({})'.format(name))
+    body = RUNNER.format(
+        object=object_name,
+        tag=tag,
+        script=os.path.abspath(path),
+        config=os.path.basename(config_file),
+        blocks=''.join(blocks),
+        main='\n'.join(main) if main else '    pass',
+    )
+    with open(path, 'w', encoding='utf-8') as handle:
         handle.write(body)
     os.chmod(path, 0o755)
     return path
 
 
 def check_profile(instrument: str, data_source: str, config_file: str,
-                  sample: str) -> tuple:
+                  sample: Optional[str]) -> Tuple[bool, str]:
     """Ask LBL to read one spectrum with the chosen profile. (ok, why not).
 
     Two seconds against hours. The pairing of instrument and data source picks
@@ -529,7 +551,8 @@ def check_profile(instrument: str, data_source: str, config_file: str,
     try:
         from lbl.instruments import select
     except Exception as exc:                                  # noqa: BLE001
-        return True, "LBL is not importable here (%s), so nothing was checked" % exc
+        return True, ('LBL is not importable here ({}), so nothing was'
+                      ' checked'.format(exc))
     try:
         # THE INSTRUMENT AND THE SOURCE ARE PASSED EXPLICITLY, NOT THROUGH
         # THE YAML. LBL's YAML reader skips 'None' values (select.py: "skip
@@ -538,7 +561,8 @@ def check_profile(instrument: str, data_source: str, config_file: str,
         # disappear, and the check would fail on "Data source must be
         # defined".
         args = select.parse_args(
-            ["INSTRUMENT", "DATA_DIR", "DATA_SOURCE", "DATA_TYPE", "INPUT_FILE"],
+            ['INSTRUMENT', 'DATA_DIR', 'DATA_SOURCE', 'DATA_TYPE',
+            'INPUT_FILE'],
             dict(config_file=os.path.abspath(config_file),
                  instrument=str(instrument), data_source=str(data_source)),
             __name__, parse=False)
@@ -547,20 +571,21 @@ def check_profile(instrument: str, data_source: str, config_file: str,
         inst.get_wave_solution(sample, image, header)
     except Exception as exc:                                  # noqa: BLE001
         return False, str(exc)
-    return True, "reads %s" % os.path.basename(sample)
+    return True, 'reads {}'.format(os.path.basename(sample))
 
 
 def fit_components(outdir: str) -> int:
     """How many star components the run's fit has; 0 when there is no fit."""
     import numpy as np
-    path = os.path.join(outdir, "fit.npz")
+    path = os.path.join(outdir, 'fit.npz')
     if not os.path.exists(path):
         return 0
     with np.load(path) as blob:
-        return int(blob["P"].shape[0])
+        return int(blob['P'].shape[0])
 
 
-def star_template(plan, config_file: str, name: str, files, place=True) -> dict:
+def star_template(plan: Dict, config_file: str, name: str,
+                 files: List[str], place: bool = True) -> Dict:
     """The fit's star template for `name`, made once per fit, put where LBL looks.
 
     Made beside the run's other outputs as star_template.fits, and made again
@@ -572,44 +597,51 @@ def star_template(plan, config_file: str, name: str, files, place=True) -> dict:
     from . import lbltemplate as lt
 
     # the fit is the run's own, or the one a variant reuses (plan["fitdir"])
-    fit = os.path.join(plan.get("fitdir") or plan["outdir"], "fit.npz")
-    made = os.path.join(plan["outdir"], "star_template.fits")
+    fit = os.path.join(plan.get('fitdir') or plan['outdir'], 'fit.npz')
+    made = os.path.join(plan['outdir'], 'star_template.fits')
     if lt.stamp(made) != lt.template_stamp(fit):
-        log("making the star template: the fit's star at its mean amplitude,"
-            " each order parity with its own residual mean, in LBL's format and"
-            " by LBL's own writer", "info")
-        seen, _, split = lt.build(plan["cube"], fit, config_file, name, files,
-                                  made, run=plan["tag"])
-        log("star template %s, covering %.1f%% of the grid; its even and odd"
-            " orders differ by %.4f rms in ln f" % (made, 100 * seen, split),
-            "value")
+        log("making the star template: the fit's star at its mean"
+            " amplitude, each order parity with its own residual mean, in"
+            " LBL's format and by LBL's own writer", 'info')
+        seen, _star_components, split = lt.build(
+            plan['cube'], fit, config_file, name, files, made,
+            run=plan['tag'])
+        msg = ('star template {}, covering {:.1f}% of the grid; its even'
+               ' and odd orders differ by {:.4f} rms in ln f')
+        margs = [made, 100 * seen, split]
+        log(msg.format(*margs), 'value')
     inst = lt.lbl_instrument(config_file, name)
     slot, mask, models = lt.lbl_paths(inst)
-    status = lt.place(made, slot) if place else "not placed"
-    if status in ("copied", "same"):
-        log("%s is measured against the fit's star template: %s"
-            % (name, slot), "value")
-    elif status == "replaced":
-        log("the star template at %s came from an earlier fit and now holds this"
-            " one. LBL's mask for %s and any velocity it already measured were"
-            " made against the old one, and LBL keeps what is done: remove %s"
-            " and lbl/lblrv/%s_%s to measure against this one."
-            % (slot, name, mask, name, name), "warn")
-    elif status == "theirs":
-        log("LBL built a template for %s itself (%s) and it stays: this package"
-            " never replaces one of LBL's. Remove it to measure %s against the"
-            " fit's star template." % (name, slot, name), "warn")
-    return {"made": made, "slot": slot, "mask": mask, "models": models,
-            "status": status}
+    status = lt.place(made, slot) if place else 'not placed'
+    if status in ('copied', 'same'):
+        msg = "{} is measured against the fit's star template: {}"
+        margs = [name, slot]
+        log(msg.format(*margs), 'value')
+    elif status == 'replaced':
+        msg = ("the star template at {} came from an earlier fit and now"
+               " holds this one. LBL's mask for {} and any velocity it"
+               " already measured were made against the old one, and LBL"
+               " keeps what is done: remove {} and lbl/lblrv/{}_{} to"
+               " measure against this one.")
+        margs = [slot, name, mask, name, name]
+        log(msg.format(*margs), 'warn')
+    elif status == 'theirs':
+        msg = ("LBL built a template for {} itself ({}) and it stays: this"
+               " package never replaces one of LBL's. Remove it to measure"
+               " {} against the fit's star template.")
+        margs = [name, slot, name]
+        log(msg.format(*margs), 'warn')
+    return {'made': made, 'slot': slot, 'mask': mask, 'models': models,
+            'status': status}
 
 
 #: the folders of the LBL tree where a product carries the object's name, and
 #: where a case collision therefore makes LBL reread the product of ANOTHER
 #: run
-_NAMED_PRODUCTS = ("templates", "masks", "lblreftable", "lblrdb")
+_NAMED_PRODUCTS = ('templates', 'masks', 'lblreftable', 'lblrdb')
 
 
-def _warn_case_collisions(data_dir, objects):
+def _warn_case_collisions(data_dir: str, objects: List[str]) -> None:
     """Say which products of a previous run LBL will reread through a case
     collision, because LBL itself will not say so.
 
@@ -655,172 +687,203 @@ def _warn_case_collisions(data_dir, objects):
                 break
     if not found:
         return
-    log("%d product(s) of the LBL tree differ from this run's object name ONLY"
-        " BY CASE, and this filesystem does not tell them apart. LBL will"
-        " reuse them as if they were its own:" % len(found), "warn")
+    msg = ("{} product(s) of the LBL tree differ from this run's object"
+           " name ONLY BY CASE, and this filesystem does not tell them"
+           " apart. LBL will reuse them as if they were its own:")
+    margs = [len(found)]
+    log(msg.format(*margs), 'warn')
     for sub, entry, asked, written in found:
-        log("    %-12s %s   (asked %r, on disk %r)"
-            % (sub, entry, asked, written), "warn")
-    log("    move them aside if they come from another run; LBL rebuilds what"
-        " it cannot find.", "warn")
+        msg_entry = '    {:<12} {}   (asked {!r}, on disk {!r})'
+        margs_entry = [sub, entry, asked, written]
+        log(msg_entry.format(*margs_entry), 'warn')
+    log('    move them aside if they come from another run; LBL rebuilds'
+        ' what it cannot find.', 'warn')
 
 
-def prepare(plan, code=None) -> dict:
+def prepare(plan: Dict, code: Optional[Dict] = None) -> Dict:
     """Stage both objects, make the star template, write LBL's config and the
     script that runs it. `code` is chosen(), found here if not given."""
-    config = plan["config"]
-    block = config.get("lbl") or {}
-    object_name = config["input"]["object"]
+    config = plan['config']
+    block = config.get('lbl') or {}
+    object_name = config['input']['object']
     instrument, data_source, where = profile(config)
     from .config import lbl_directory
     data_dir = lbl_directory(config)
-    before, after = object_names(config, object_name, plan["tag"])
+    before, after = object_names(config, object_name, plan['tag'])
     code = code or chosen()
 
-    log("LBL profile: instrument %s, data source %s, from %s"
-        % (instrument, data_source, where), "value")
+    msg = 'LBL profile: instrument {}, data source {}, from {}'
+    margs = [instrument, data_source, where]
+    log(msg.format(*margs), 'value')
     _warn_case_collisions(data_dir, [before] + ([after] if after else []))
 
     wanted = []
     corrected = []
-    if block.get("before", True):
-        wanted.append((before, plan["directory"], plan["files"]))
-    if block.get("after", True):
-        corrected = corrected_files(plan["corrdir"])
+    if block.get('before', True):
+        wanted.append((before, plan['directory'], plan['files']))
+    if block.get('after', True):
+        corrected = corrected_files(plan['corrdir'])
         if not corrected:
-            log("no corrected spectra in %s yet, so LBL is set up on the"
-                " delivered ones only. Run the correct stage and this stage"
-                " again to get the other half of the comparison."
-                % plan["corrdir"], "warn")
+            msg = ('no corrected spectra in {} yet, so LBL is set up on the'
+                   ' delivered ones only. Run the correct stage and this'
+                   ' stage again to get the other half of the comparison.')
+            margs = [plan['corrdir']]
+            log(msg.format(*margs), 'warn')
         else:
-            wanted.append((after, plan["corrdir"], corrected))
+            wanted.append((after, plan['corrdir'], corrected))
 
     objects = []
-    mode, why = link_mode(data_dir, block.get("link"))
+    mode, why = link_mode(data_dir, block.get('link'))
     if why:
-        log(why, "warn")
+        log(why, 'warn')
     for name, source, files in wanted:
-        target = os.path.join(data_dir, "science", name)
+        target = os.path.join(data_dir, 'science', name)
         linked, kept, strangers = link_spectra(files, target, mode)
-        log("%-24s %d spectra (%d new %s, %d already there) from %s"
-            % (name, linked + kept, linked, mode + "s", kept, source), "value")
+        msg = '{:<24} {} spectra ({} new {}, {} already there) from {}'
+        margs = [name, linked + kept, linked, mode + 's', kept, source]
+        log(msg.format(*margs), 'value')
         if strangers:
-            log("  %d other .fits are in %s and LBL takes the whole folder, so"
-                " they will be measured with the rest: %s%s"
-                % (len(strangers), target, ", ".join(strangers[:3]),
-                   ", ..." if len(strangers) > 3 else ""), "warn")
+            msg = ('  {} other .fits are in {} and LBL takes the whole'
+                   ' folder, so they will be measured with the rest: {}{}')
+            margs = [len(strangers), target, ', '.join(strangers[:3]),
+                    ', ...' if len(strangers) > 3 else '']
+            log(msg.format(*margs), 'warn')
         objects.append(name)
 
-    teff, whence = resolve_teff(config, plan["files"])
+    teff, whence = resolve_teff(config, plan['files'])
     if teff is not None:
-        log("Teff %.0f K, from %s" % (teff, whence), "value")
+        log('Teff {:.0f} K, from {}'.format(teff, whence), 'value')
     tables = dtemp_table(block, teff)
     if tables:
-        log("LBL measures %s on both objects, the temperature table nearest"
-            " %s" % (", ".join(tables), "%.0f K" % teff if str(
-                block.get("dtemp", "auto")).lower() == "auto" and teff
-                else block.get("dtemp")), "value")
-    elif str(block.get("dtemp", "auto")).lower() == "auto":
-        log("no Teff, so no DTEMP table for LBL to measure", "warn")
+        msg = ('LBL measures {} on both objects, the temperature table'
+               ' nearest {}')
+        margs = [', '.join(tables), '{:.0f} K'.format(teff)
+                if str(block.get('dtemp', 'auto')).lower() == 'auto' and teff
+                else block.get('dtemp')]
+        log(msg.format(*margs), 'value')
+    elif str(block.get('dtemp', 'auto')).lower() == 'auto':
+        log('no Teff, so no DTEMP table for LBL to measure', 'warn')
 
     document = config_document(config, data_dir, instrument, data_source, teff)
-    config_file = os.path.join(plan["outdir"], "lbl_config.yaml")
-    with open(config_file, "w", encoding="utf-8") as handle:
+    config_file = os.path.join(plan['outdir'], 'lbl_config.yaml')
+    with open(config_file, 'w', encoding='utf-8') as handle:
         handle.write("# LBL's own configuration, written by lbl_pca2d.\n"
-                     "# Every key here is one LBL knows; it refuses any other.\n")
+                     '# Every key here is one LBL knows; it refuses any'
+                     ' other.\n')
         yaml.safe_dump(document, handle, sort_keys=False,
                        default_flow_style=False)
 
-    ok, why = check_profile(instrument, data_source, config_file,
-                            plan["files"][0] if plan["files"] else None)
-    if ok:
-        log("profile check: %s/%s %s" % (instrument, data_source, why), "value")
+    readable_ok, why = check_profile(
+        instrument, data_source, config_file,
+        plan['files'][0] if plan['files'] else None)
+    if readable_ok:
+        msg = 'profile check: {}/{} {}'
+        margs = [instrument, data_source, why]
+        log(msg.format(*margs), 'value')
     else:
-        log("%s/%s cannot read %s: %s"
-            % (instrument, data_source, os.path.basename(plan["files"][0]), why),
-            "error")
-        log("the instrument and data source together pick the class that reads"
-            " the files, and it is set per spectrograph in config.yaml. For a"
-            " t.fits with named fibre extensions the reader is the CADC one.",
-            "error")
+        msg = '{}/{} cannot read {}: {}'
+        margs = [instrument, data_source,
+                os.path.basename(plan['files'][0]), why]
+        log(msg.format(*margs), 'error')
+        log('the instrument and data source together pick the class that'
+            ' reads the files, and it is set per spectrograph in'
+            ' config.yaml. For a t.fits with named fibre extensions the'
+            ' reader is the CADC one.', 'error')
 
-    def params_for(name):
+    def params_for(name: str) -> Dict:
         return runparams(config, data_dir, instrument, data_source, [name],
                          config_file, teff)
 
     runs, star, strpca = [], None, None
     if before in objects:
-        runs.append(("BEFORE", "The spectra as delivered, measured against the"
-                     " template LBL builds from them.", params_for(before)))
+        runs.append(('BEFORE', 'The spectra as delivered, measured against'
+                     ' the template LBL builds from them.',
+                     params_for(before)))
     if after in objects:
-        fitdir = plan.get("fitdir") or plan["outdir"]
+        fitdir = plan.get('fitdir') or plan['outdir']
         n_star = fit_components(fitdir)
         # a comparison object named in lbl.template is the template, not ours
-        use_star = bool(block.get("star_template", True)) and not block.get("template")
-        use_strpca = bool(block.get("strpca", True)) and n_star >= 2
+        use_star = (bool(block.get('star_template', True))
+                   and not block.get('template'))
+        use_strpca = bool(block.get('strpca', True)) and n_star >= 2
         if (use_star or use_strpca) and not n_star:
-            log("no fit in %s, so the corrected object gets the template LBL"
-                " builds" % fitdir, "warn")
-        elif (use_star or use_strpca) and not (ok and available()[0]):
+            msg = ('no fit in {}, so the corrected object gets the template'
+                   ' LBL builds')
+            margs = [fitdir]
+            log(msg.format(*margs), 'warn')
+        elif (use_star or use_strpca) and not (readable_ok and
+                                                available()[0]):
             log("the star template is written by LBL's own writer, and LBL"
                 " cannot read these spectra here; the corrected object gets"
-                " the template LBL builds", "warn")
+                " the template LBL builds", 'warn')
         elif use_star or use_strpca:
-            linked = [os.path.join(data_dir, "science", after,
-                                   os.path.basename(path)) for path in corrected]
-            star = star_template(plan, config_file, after, linked, place=use_star)
-        placed = bool(star) and star["status"] in ("copied", "same", "replaced")
-        runs.append(("AFTER", (
-            "The corrected spectra, measured against the fit's star template,"
-            " which PCA2D put where LBL looks for it (%s): LBL's"
-            " template step finds it there and skips."
-            % os.path.basename(star["slot"])) if placed else (
-            "The corrected spectra, measured against the template LBL builds"
-            " from them."), params_for(after)))
+            linked = [os.path.join(data_dir, 'science', after,
+                                   os.path.basename(path))
+                     for path in corrected]
+            star = star_template(plan, config_file, after, linked,
+                                 place=use_star)
+        placed = bool(star) and star['status'] in (
+            'copied', 'same', 'replaced')
+        runs.append(('AFTER', (
+            "The corrected spectra, measured against the fit's star"
+            " template, which PCA2D put where LBL looks for it ({}):"
+            " LBL's template step finds it there and skips."
+            .format(os.path.basename(star['slot']))) if placed else (
+            'The corrected spectra, measured against the template LBL'
+            ' builds from them.'), params_for(after)))
         if star and use_strpca:
-            strpca = dict(fit=os.path.abspath(os.path.join(fitdir, "fit.npz")),
-                          template=os.path.abspath(star["made"]),
-                          mask=star["mask"], models_dir=star["models"],
-                          prefix=after, run=plan["tag"])
-            log("%d star components: %s go to LBL as RESPROJ tables, written"
-                " once its mask has measured the rest frame"
-                % (n_star, ", ".join("STRPCA%d" % k for k in range(2, n_star + 1))),
-                "value")
+            strpca = dict(
+                fit=os.path.abspath(os.path.join(fitdir, 'fit.npz')),
+                template=os.path.abspath(star['made']),
+                mask=star['mask'], models_dir=star['models'],
+                prefix=after, run=plan['tag'])
+            msg = ('{} star components: {} go to LBL as RESPROJ tables,'
+                   ' written once its mask has measured the rest frame')
+            margs = [n_star, ', '.join(
+                'STRPCA{}'.format(component_it)
+                for component_it in range(2, n_star + 1))]
+            log(msg.format(*margs), 'value')
             from .lbltemplate import resproj_divides_in_place
             # the LBL that will run, this process's own
-            aliased = resproj_divides_in_place(code["where"])
+            aliased = resproj_divides_in_place(code['where'])
             if dtemp_table(block, teff) and aliased:
-                log("DTEMP is the first RESPROJ table and the STRPCA ones come"
-                    " after it, and the LBL that runs divides the residual"
-                    " in place for each table: DTEMP is right and STRPCA2..%d"
-                    " are not. lbl.dtemp: false puts STRPCA2 first again"
-                    % n_star, "warn")
+                msg = ('DTEMP is the first RESPROJ table and the STRPCA'
+                       ' ones come after it, and the LBL that runs divides'
+                       ' the residual in place for each table: DTEMP is'
+                       ' right and STRPCA2..{} are not. lbl.dtemp: false'
+                       ' puts STRPCA2 first again')
+                margs = [n_star]
+                log(msg.format(*margs), 'warn')
             if n_star >= 3 and aliased:
-                log("the LBL that runs divides the residual in place for"
-                    " each RESPROJ table (frac_diff_seg = diff_seg in"
-                    " lbl/science/general.py, diff_seg[i] /= in"
-                    " lbl/core/fastmath.py), so every table after the"
-                    " first is projected on a residual divided twice: STRPCA2"
-                    " is right and STRPCA3..%d are not, until that is a copy"
-                    % n_star, "warn")
+                msg = ('the LBL that runs divides the residual in place for'
+                       ' each RESPROJ table (frac_diff_seg = diff_seg in'
+                       ' lbl/science/general.py, diff_seg[i] /= in'
+                       ' lbl/core/fastmath.py), so every table after the'
+                       ' first is projected on a residual divided twice:'
+                       ' STRPCA2 is right and STRPCA3..{} are not, until'
+                       ' that is a copy')
+                margs = [n_star]
+                log(msg.format(*margs), 'warn')
 
-    script = write_runner(os.path.join(plan["outdir"], "run_lbl.py"), runs,
-                          strpca, object_name, plan["tag"], config_file)
+    script = write_runner(os.path.join(plan['outdir'], 'run_lbl.py'), runs,
+                          strpca, object_name, plan['tag'], config_file)
 
-    if runs and runs[0][2]["RUN_LBL_MASK"] and teff is None:
-        log("no Teff, and the mask step is on. LBL stops on that rather than"
-            " guessing, so either the spectra have to carry it (%s) or"
-            " lbl.teff has to be a number."
-            % (", ".join(teff_keys(config)) or "KW_TEMPERATURE"), "warn")
+    if runs and runs[0][2]['RUN_LBL_MASK'] and teff is None:
+        msg = ('no Teff, and the mask step is on. LBL stops on that rather'
+               ' than guessing, so either the spectra have to carry it'
+               ' ({}) or lbl.teff has to be a number.')
+        margs = [', '.join(teff_keys(config)) or 'KW_TEMPERATURE']
+        log(msg.format(*margs), 'warn')
 
-    log("LBL config   %s" % config_file, "value")
-    log("LBL script   %s" % script, "value")
-    return {"config_file": config_file, "script": script, "objects": objects,
-            "data_dir": data_dir, "readable": ok, "star": star,
-            "strpca": strpca is not None, "code": code}
+    log('LBL config   {}'.format(config_file), 'value')
+    log('LBL script   {}'.format(script), 'value')
+    return {'config_file': config_file, 'script': script,
+            'objects': objects, 'data_dir': data_dir,
+            'readable': readable_ok, 'star': star,
+            'strpca': strpca is not None, 'code': code}
 
 
-def run(script: str, code: dict = None) -> None:
+def run(script: str, code: Optional[Dict] = None) -> None:
     """Run the script that was just written, in this process.
 
     PCA2D is part of LBL, so the LBL that measures is the one this process
@@ -830,18 +893,21 @@ def run(script: str, code: dict = None) -> None:
     import runpy
 
     code = code or chosen()
-    if not code["ok"]:
-        raise SystemExit("lbl.run is on, but %s. %s"
-                         % (say_chosen(code), how_to_get(code)))
-    log("running %s. This is hours, and LBL prints its own progress."
-        % say_chosen(code), "info")
+    if not code['ok']:
+        emsg = 'lbl.run is on, but {}. {}'
+        eargs = [say_chosen(code), how_to_get(code)]
+        raise SystemExit(emsg.format(*eargs))
+    msg = 'running {}. This is hours, and LBL prints its own progress.'
+    margs = [say_chosen(code)]
+    log(msg.format(*margs), 'info')
     saved = sys.argv
     sys.argv = [script]
     try:
-        runpy.run_path(script, run_name="__main__")
+        runpy.run_path(script, run_name='__main__')
     except SystemExit as exc:
         if exc.code not in (None, 0):
-            raise SystemExit("LBL exited %s; the script that ran is %s"
-                             % (exc.code, script))
+            emsg = 'LBL exited {}; the script that ran is {}'
+            eargs = [exc.code, script]
+            raise SystemExit(emsg.format(*eargs))
     finally:
         sys.argv = saved

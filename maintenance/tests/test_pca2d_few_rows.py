@@ -16,7 +16,7 @@ def _rows(n, m=600, seed=4):
     star = sum(-0.2 * np.exp(-0.5 * ((x - c) / 3.0) ** 2)
                for c in rng.uniform(60, m - 60, 25))
     delta = rng.uniform(-6.0, 6.0, n)
-    shifter = twoframe.LanczosShifter(m, a=8, max_shift=10)
+    shifter = twoframe.LanczosShifter(m, half_width=8, max_shift=10)
     data = shifter.carry(shifter.prepare(star[None, :]), delta)[:, 0, :]
     data = data + rng.normal(0.0, 0.002, data.shape)
     w = np.full(data.shape, 1e4)

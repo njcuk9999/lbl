@@ -292,7 +292,8 @@ def fit_tellurics(wave: np.ndarray, flux: np.ndarray, blaze: np.ndarray,
     squares, one velocity for every absorber:
 
         ln(F / blaze) = continuum_o(x) + ln S(lambda D(v) D(BERV))
-                        + a ln T_others(lambda D(v)) + b ln T_water(lambda D(v))
+                        + a ln T_others(lambda D(v))
+                        + b ln T_water(lambda D(v))
 
     with F the flux (the blaze in it), S the star's template when there is
     one (LBL's, barycentric; left out otherwise), T TAPAS at the instrument's
@@ -502,17 +503,19 @@ def _read(filename: str, zero: bool = True):
         header = hdul[0].header
     cols = columns(header)
     if str(header.get('REDUCTIO', 'Intensity')).strip() != 'Intensity':
-        raise LblException('{0} is not an intensity spectrum (REDUCTIO = {1}):'
-                           ' the class reads the i.fits'.format(
-                               filename, header.get('REDUCTIO')))
+        emsg = ('{0} is not an intensity spectrum (REDUCTIO = {1}): the'
+                ' class reads the i.fits')
+        eargs = [filename, header.get('REDUCTIO')]
+        raise LblException(emsg.format(*eargs))
     try:
         wave = data[cols[('wavelength', False, True)]]
         name = ('star' if ('star', False, True) in cols else 'intensity')
         flux = data[cols[(name, False, True)]]
     except KeyError:
-        raise LblException('{0}: no UnNormalized wavelength and intensity'
-                           ' with the automatic wavelength correction in its'
-                           ' COLn cards'.format(filename))
+        emsg = ('{0}: no UnNormalized wavelength and intensity with the'
+                ' automatic wavelength correction in its COLn cards')
+        eargs = [filename]
+        raise LblException(emsg.format(*eargs))
     ename = ('errorbar1' if ('errorbar1', False, True) in cols
              else 'errorbar')
     error = (data[cols[(ename, False, True)]]
@@ -594,7 +597,8 @@ def template_file() -> Optional[str]:
 
 def zero_point(filename: str, wave: np.ndarray, flux: np.ndarray,
                blaze: np.ndarray, header: fits.Header,
-               template: Optional[str] = None, tapas_file: Optional[str] = None,
+               template: Optional[str] = None,
+               tapas_file: Optional[str] = None,
                details: bool = False) -> Dict[str, Any]:
     """
     The zero point of a file from its tellurics (fit_tellurics), with the
@@ -604,9 +608,11 @@ def zero_point(filename: str, wave: np.ndarray, flux: np.ndarray,
     """
     tapas_file = tapas_file or TAPAS_FILE
     if tapas_file is None or not os.path.exists(tapas_file):
-        log.warning('ESPaDOnS: no TAPAS file ({0}), so the zero point of {1}'
-                    ' is not measured on its tellurics: expect hundreds of'
-                    ' m/s of scatter'.format(tapas_file, filename))
+        msg = ('ESPaDOnS: no TAPAS file ({0}), so the zero point of {1}'
+               ' is not measured on its tellurics: expect hundreds of'
+               ' m/s of scatter')
+        margs = [tapas_file, filename]
+        log.warning(msg.format(*margs))
         fit = dict(dv=np.nan, sdv=np.nan, template='none')
         TELLURIC_FITS[filename] = fit
         return fit
@@ -615,10 +621,12 @@ def zero_point(filename: str, wave: np.ndarray, flux: np.ndarray,
     if template is not None:
         star = stellar_template(template, os.path.getmtime(template))
     else:
-        log.warning('ESPaDOnS {0}: no template of the star yet, so its'
-                    ' tellurics are measured with its lines in: run again'
-                    ' once the template is made, for the zero point to'
-                    ' tens of m/s'.format(os.path.basename(filename)))
+        msg = ('ESPaDOnS {0}: no template of the star yet, so its'
+               ' tellurics are measured with its lines in: run again'
+               ' once the template is made, for the zero point to'
+               ' tens of m/s')
+        margs = [os.path.basename(filename)]
+        log.warning(msg.format(*margs))
     berv, _ = barycentric(str(header['RA']), str(header['DEC']),
                           round(mid_exposure(header), 8))
     fit = fit_tellurics(wave, flux, blaze, tapas(tapas_file), star, berv,
@@ -626,13 +634,14 @@ def zero_point(filename: str, wave: np.ndarray, flux: np.ndarray,
     fit['template'] = (os.path.basename(template) if template is not None
                        else 'none')
     TELLURIC_FITS[filename] = fit
-    log.general('ESPaDOnS {0}: tellurics at {1:+.1f} +- {2:.1f} m/s, depths'
-                ' {3:.2f} (dry) and {4:.2f} (water), {5} samples in {6}'
-                ' orders, chi2 {7:.2f}, {8} iterations, template {9}'.format(
-                    os.path.basename(filename), 1000 * fit['dv'],
-                    1000 * fit['sdv'], fit['depths'][0], fit['depths'][1],
-                    fit['nsamples'], fit['norders'], fit['chi2'],
-                    len(fit['history']) - 1, fit['template']))
+    msg = ('ESPaDOnS {0}: tellurics at {1:+.1f} +- {2:.1f} m/s, depths'
+           ' {3:.2f} (dry) and {4:.2f} (water), {5} samples in {6}'
+           ' orders, chi2 {7:.2f}, {8} iterations, template {9}')
+    margs = [os.path.basename(filename), 1000 * fit['dv'],
+            1000 * fit['sdv'], fit['depths'][0], fit['depths'][1],
+            fit['nsamples'], fit['norders'], fit['chi2'],
+            len(fit['history']) - 1, fit['template']]
+    log.general(msg.format(*margs))
     return fit
 
 
@@ -693,8 +702,8 @@ def telluric_figure(plt, filename: str, template: Optional[str] = None,
     ax = fig.add_subplot(grid[2, :2])
     steps = np.arange(len(fit['history']))
     ax.plot(steps, 1000 * np.array(fit['history']), 'o-', color=AFTER)
-    ax.axhspan(1000 * (fit['dv'] - fit['sdv']), 1000 * (fit['dv'] + fit['sdv']),
-               color=AFTER, alpha=0.15)
+    ax.axhspan(1000 * (fit['dv'] - fit['sdv']),
+              1000 * (fit['dv'] + fit['sdv']), color=AFTER, alpha=0.15)
     ax.axvline(fit['clipped_from'] - 0.5, color='#5f6368', lw=0.8, ls=':')
     ax.text(fit['clipped_from'] - 0.4, ax.get_ylim()[1], ' outliers clipped',
             va='top', fontsize=7, color='#5f6368')

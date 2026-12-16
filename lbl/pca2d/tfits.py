@@ -21,8 +21,9 @@ Three things about this format drive everything below.
    is what we build. Two rows per exposure instead of one per order, with
    nothing thrown away.
 
-2. The sampling is not uniform in velocity: within an order the step drifts, and
-   between orders it jumps. Anything with a fixed pixel width -- the high-pass,
+2. The sampling is not uniform in velocity: within an order the step
+   drifts, and between orders it jumps. Anything with a fixed pixel
+   width -- the high-pass,
    above all -- has to be applied *after* resampling onto the log-uniform
    destination grid, never on the native pixels.
 
@@ -35,17 +36,20 @@ from __future__ import annotations
 
 import os
 import warnings
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 from astropy import constants
 from astropy.io import fits
+
+from lbl.core.base_classes import LblPCA2DException
 
 from . import preprocess as prep
 from .grids import doppler
 from .io import header_float, robust_open
 from .logger import log
 
-C_KMS = constants.c.to("km/s").value
+C_KMS = constants.c.to('km/s').value
 
 # ---------------------------------------------------------------------------
 # Which extensions to read
@@ -69,27 +73,30 @@ C_KMS = constants.c.to("km/s").value
 EXTENSIONS = {}
 
 
-def use_extensions(extensions):
+def use_extensions(extensions: Optional[Dict]) -> None:
     """The extensions every reader of this process uses from now on."""
     EXTENSIONS.clear()
     EXTENSIONS.update(dict(extensions or {}))
 
 
-def _extensions(extensions=None):
+def _extensions(extensions: Optional[Dict] = None) -> Dict:
     """The extensions asked for, else those in use, else a clear error."""
     ext = dict(extensions or EXTENSIONS)
-    missing = [key for key in ("flux", "wave", "blaze", "recon")
+    missing = [key for key in ('flux', 'wave', 'blaze', 'recon')
                if not ext.get(key)]
     if missing:
-        raise ValueError(
-            "no t.fits extension name for %s: they are the instrument's, set"
-            " by PCA2D_TFITS_EXTENSIONS in its LBL class, and an instrument"
-            " without them is read through that class instead"
-            % ", ".join(missing))
+        emsg = ("no t.fits extension name for {}: they are the"
+                " instrument's, set by PCA2D_TFITS_EXTENSIONS in its LBL"
+                ' class, and an instrument without them is read through'
+                ' that class instead')
+        eargs = [', '.join(missing)]
+        raise LblPCA2DException(emsg.format(*eargs))
     return ext
 
 
-def extensions_for(hdulist, extensions=None):
+def extensions_for(hdulist: fits.HDUList,
+                   extensions: Optional[Dict] = None
+                   ) -> Tuple[str, str, str, str]:
     """(flux, wave, blaze, recon) extension names of this file's instrument.
 
     `hdulist` is the open file; the names are checked against it, so that a
@@ -97,17 +104,19 @@ def extensions_for(hdulist, extensions=None):
     """
     ext = _extensions(extensions)
     names = {str(hdu.name).upper() for hdu in hdulist}
-    absent = [ext[key] for key in ("flux", "wave", "blaze", "recon")
+    absent = [ext[key] for key in ('flux', 'wave', 'blaze', 'recon')
               if str(ext[key]).upper() not in names]
     if absent:
-        raise ValueError("this file has no %s extension (it has %s)"
-                         % (", ".join(absent), ", ".join(sorted(names))))
-    return ext["flux"], ext["wave"], ext["blaze"], ext["recon"]
+        emsg = 'this file has no {} extension (it has {})'
+        eargs = [', '.join(absent), ', '.join(sorted(names))]
+        raise LblPCA2DException(emsg.format(*eargs))
+    return ext['flux'], ext['wave'], ext['blaze'], ext['recon']
 
 
-def sky_extension_for(hdulist, extensions=None):
+def sky_extension_for(hdulist: fits.HDUList,
+                      extensions: Optional[Dict] = None) -> Optional[str]:
     """Name of the sky-emission extension, or None if this file has none."""
-    name = _extensions(extensions).get("sky")
+    name = _extensions(extensions).get('sky')
     return name if name and name in [h.name for h in hdulist] else None
 
 # Header keys pulled into the metadata table: the instrument's, from the KW_*
@@ -120,16 +129,16 @@ def sky_extension_for(hdulist, extensions=None):
 # instrument that does not write it, yields NaN (or ''), the honest answer.
 
 #: the metadata read from the headers, in the order of the metadata table
-META_NAMES = ("bjd", "mjdmid", "berv", "bervmax", "exptime", "airmass_start",
-              "airmass_end", "seeing", "humidity", "sun_elevation",
-              "drs_mode", "dprtype", "object", "drsobjn")
+META_NAMES = ('bjd', 'mjdmid', 'berv', 'bervmax', 'exptime', 'airmass_start',
+              'airmass_end', 'seeing', 'humidity', 'sun_elevation',
+              'drs_mode', 'dprtype', 'object', 'drsobjn')
 
 #: the keywords of the instrument being read, as a resolved configuration
 #: sets them (config.load_config): {metadata name: [keyword, ...]}
 HEADER_KEYS = {}
 
 
-def use_header_keys(header_keys):
+def use_header_keys(header_keys: Optional[Dict]) -> None:
     """The header keywords every reader of this process uses from now on."""
     HEADER_KEYS.clear()
     HEADER_KEYS.update(dict(header_keys or {}))
@@ -138,19 +147,20 @@ def use_header_keys(header_keys):
 #: values headers use to mean "not measured"; kept out of the metadata
 #: rather than allowed to pose as a seeing of -9999 arcsec
 _SENTINELS = (-9999.0, -9999.9, -999.0)
-_STRING_KEYS = {"drs_mode", "dprtype", "object", "drsobjn"}
+_STRING_KEYS = {'drs_mode', 'dprtype', 'object', 'drsobjn'}
 
-PARITY_NAMES = ("even", "odd")
+PARITY_NAMES = ('even', 'odd')
 
 
-def _get(headers, key, default=np.nan):
+def _get(headers: Sequence[Any], key: str, default: Any = np.nan) -> Any:
     for header in headers:
         if key in header:
             return header[key]
     return default
 
 
-def header_meta(headers, header_keys=None) -> dict:
+def header_meta(headers: Sequence[Any],
+                header_keys: Optional[Dict] = None) -> Dict:
     """The metadata of a spectrum, read from its headers (in the order
     given) with the instrument's keywords: `header_keys`, else those in use
     (use_header_keys). Numbers are NaN where no keyword is found or the
@@ -166,18 +176,19 @@ def header_meta(headers, header_keys=None) -> dict:
             if value is not None:
                 break
         if name in _STRING_KEYS:
-            meta[name] = str(value if value is not None else "").strip()
+            meta[name] = str(value if value is not None else '').strip()
         else:
-            number = header_float({"k": value}, "k")
+            number = header_float({'k': value}, 'k')
             if number is not None and any(abs(number - s) < 1e-6
                                           for s in _SENTINELS):
-                number = float("nan")
+                number = float('nan')
             meta[name] = number
-    meta["airmass"] = 0.5 * (meta["airmass_start"] + meta["airmass_end"])
+    meta['airmass'] = 0.5 * (meta['airmass_start'] + meta['airmass_end'])
     return meta
 
 
-def read_tfits(path: str, extensions=None, header_keys=None):
+def read_tfits(path: str, extensions: Optional[Dict] = None,
+               header_keys: Optional[Dict] = None) -> Dict:
     """Read one t.fits into plain arrays plus a metadata dict.
 
     `extensions` are the instrument's extension names (input.extensions of
@@ -201,26 +212,27 @@ def read_tfits(path: str, extensions=None, header_keys=None):
     headers = (science, primary)
     n_orders = flux.shape[0]
     # APERO writes the extracted SNR of every order as EXTSN<order>
-    snr = np.array([header_float(science, "EXTSN%03d" % o) for o in range(n_orders)])
+    snr = np.array([header_float(science, 'EXTSN{:03d}'.format(order))
+                   for order in range(n_orders)])
     snr[~(snr > 0)] = np.nan
 
-    meta = {"filename": os.path.basename(path)}
+    meta = {'filename': os.path.basename(path)}
     meta.update(header_meta(headers, header_keys))
     return dict(flux=flux, wave=wave, blaze=blaze, recon=recon, sky=sky,
                 snr=snr, meta=meta)
 
 
-def exposure_snr(payload: dict) -> float:
+def exposure_snr(payload: Dict) -> float:
     """The exposure's SNR: the median of its per-order extraction SNR
     (APERO's EXTSNxxx), every order, the SNR the LBL window shows for a
     file. Kept with each input exposure of a cube (its members) and of an
     observer basis (basis INPUTS), which a run's SNR is matched against."""
-    snr = np.asarray(payload.get("snr", []), dtype=float)
+    snr = np.asarray(payload.get('snr', []), dtype=float)
     snr = snr[np.isfinite(snr) & (snr > 0)]
     return float(np.median(snr)) if snr.size else np.nan
 
 
-def header_snr(path: str, extensions=None) -> float:
+def header_snr(path: str, extensions: Optional[Dict] = None) -> float:
     """exposure_snr from a file's headers alone (its flux extension's
     EXTSNxxx), for an exposure of a cube made before its members kept it;
     NaN when the file cannot be read or says nothing."""
@@ -231,14 +243,14 @@ def header_snr(path: str, extensions=None) -> float:
             #   known; else the first header that has them, as the LBL
             #   window reads them
             try:
-                flux = str(_extensions(extensions)["flux"]).upper()
-                headers.sort(key=lambda h: str(h.get("EXTNAME", "")).upper()
+                flux = str(_extensions(extensions)['flux']).upper()
+                headers.sort(key=lambda h: str(h.get('EXTNAME', '')).upper()
                              != flux)
-            except ValueError:
+            except LblPCA2DException:
                 pass
             for header in headers:
                 snr = [header_float(header, key) for key in header
-                       if str(key).startswith("EXTSN")]
+                       if str(key).startswith('EXTSN')]
                 if snr:
                     return exposure_snr(dict(snr=snr))
     except Exception:                                     # noqa: BLE001
@@ -246,9 +258,9 @@ def header_snr(path: str, extensions=None) -> float:
     return np.nan
 
 
-def band_snr(payload: dict, wave_min: float, wave_max: float) -> float:
+def band_snr(payload: Dict, wave_min: float, wave_max: float) -> float:
     """Median per-order extraction SNR over the orders inside the domain."""
-    wave, snr = payload["wave"], payload["snr"]
+    wave, snr = payload['wave'], payload['snr']
     centre = wave[:, wave.shape[1] // 2]
     keep = np.isfinite(snr) & (centre > wave_min) & (centre < wave_max)
     if not np.any(keep):
@@ -258,7 +270,8 @@ def band_snr(payload: dict, wave_min: float, wave_max: float) -> float:
     return float(np.median(snr[keep]))
 
 
-def order_quality(payload: dict, config: dict):
+def order_quality(payload: Dict,
+                  config: Dict) -> Tuple[np.ndarray, List[int]]:
     """Per-order good-pixel masks and the list of orders worth resampling.
 
     A pixel is usable when flux, wavelength, blaze and transmission are all
@@ -270,12 +283,12 @@ def order_quality(payload: dict, config: dict):
     survives the telluric correction. That is expected and is not an error;
     they are simply skipped and the destination grid keeps a gap there.
     """
-    inp = config["input"]
-    blaze_frac = float(inp.get("blaze_min_frac", 0.0) or 0.0)
-    min_fraction = float(inp.get("min_order_finite_fraction", 0.05) or 0.0)
+    inp = config['input']
+    blaze_frac = float(inp.get('blaze_min_frac', 0.0) or 0.0)
+    min_fraction = float(inp.get('min_order_finite_fraction', 0.05) or 0.0)
 
-    flux, wave = payload["flux"], payload["wave"]
-    blaze, recon = payload["blaze"], payload["recon"]
+    flux, wave = payload['flux'], payload['wave']
+    blaze, recon = payload['blaze'], payload['recon']
     n_orders, n_pixels = flux.shape
 
     good = (
@@ -290,8 +303,8 @@ def order_quality(payload: dict, config: dict):
     # varies exposure to exposure, on minutes. Down-weighting would still let
     # its noise in, so these samples are removed outright. At a ratio of 4
     # this costs a fraction of a per cent of the samples.
-    max_sky = config["quality"].get("max_sky_ratio")
-    sky = payload.get("sky")
+    max_sky = config['quality'].get('max_sky_ratio')
+    sky = payload.get('sky')
     if max_sky and sky is not None and sky.shape == flux.shape:
         good &= ~sky_drowned(sky, flux, max_sky)
 
@@ -310,22 +323,26 @@ def order_quality(payload: dict, config: dict):
     if not rising.all():
         lost = int((good & ~rising).sum())
         if lost:
-            log("%d samples sit where the wavelength solution runs backwards"
-                " and are dropped: a spline cannot resample them" % lost,
-                "warn")
+            msg = ('{} samples sit where the wavelength solution runs'
+                   ' backwards and are dropped: a spline cannot resample'
+                   ' them')
+            margs = [lost]
+            log(msg.format(*margs), 'warn')
     good &= rising
 
     if blaze_frac > 0:
         with warnings.catch_warnings():
-            warnings.simplefilter("ignore", RuntimeWarning)
-            peak = np.nanmax(np.where(np.isfinite(blaze), blaze, -np.inf), axis=1)
+            warnings.simplefilter('ignore', RuntimeWarning)
+            peak = np.nanmax(np.where(np.isfinite(blaze), blaze, -np.inf),
+                             axis=1)
         good &= blaze > (blaze_frac * peak)[:, None]
 
-    wanted = inp.get("orders")
+    wanted = inp.get('orders')
     if wanted is None:
         wanted = range(n_orders)
     fraction = good.mean(axis=1)
-    orders = [o for o in wanted if 0 <= o < n_orders and fraction[o] >= min_fraction]
+    orders = [order for order in wanted
+             if 0 <= order < n_orders and fraction[order] >= min_fraction]
     return good, orders
 
 
@@ -351,10 +368,10 @@ def sky_envelope(sky: np.ndarray, width: int = SKY_ENVELOPE_PIXELS
         if valid.sum() < width:
             continue
         low = minimum_filter1d(np.where(valid, row, np.inf), width,
-                               mode="nearest")
+                               mode='nearest')
         finite = np.isfinite(low)
         low = np.where(finite, low, np.median(low[finite]))
-        out[k] = uniform_filter1d(low, width, mode="nearest")
+        out[k] = uniform_filter1d(low, width, mode='nearest')
     return out
 
 
@@ -375,7 +392,7 @@ def sky_drowned(sky: np.ndarray, flux: np.ndarray, max_sky: float
     """
     sky = np.asarray(sky, dtype=float)
     lines = sky - sky_envelope(sky).reshape(sky.shape)
-    with np.errstate(invalid="ignore", divide="ignore"):
+    with np.errstate(invalid='ignore', divide='ignore'):
         ratio = lines / np.where(flux > 0, flux, np.nan)
     return np.isfinite(ratio) & (ratio > float(max_sky))
 
@@ -398,7 +415,8 @@ def _filled(values: np.ndarray, good: np.ndarray) -> np.ndarray:
     return out
 
 
-def _order_sigma(flux, recon, good, snr_order):
+def _order_sigma(flux: np.ndarray, recon: np.ndarray, good: np.ndarray,
+                 snr_order: float) -> np.ndarray:
     """Per-pixel sigma of ln(flux), from photon statistics, per order.
 
     The extracted flux in a t.fits has already been divided by the telluric
@@ -416,7 +434,7 @@ def _order_sigma(flux, recon, good, snr_order):
     detector model.
     """
     counts = np.where(good, flux * recon, np.nan)
-    with np.errstate(invalid="ignore", divide="ignore"):
+    with np.errstate(invalid='ignore', divide='ignore'):
         shape = 1.0 / np.sqrt(counts)
     if not np.any(np.isfinite(shape)):
         return np.full(flux.shape, np.nan)
@@ -425,15 +443,17 @@ def _order_sigma(flux, recon, good, snr_order):
         centre = slice(n_pixels // 4, 3 * n_pixels // 4)
         with warnings.catch_warnings():
             # an order can be entirely masked over its central half
-            warnings.simplefilter("ignore", RuntimeWarning)
+            warnings.simplefilter('ignore', RuntimeWarning)
             reference = np.nanmedian(shape[centre])
         if np.isfinite(reference) and reference > 0:
             shape = shape * ((1.0 / snr_order) / reference)
     return shape
 
 
-def _overlap_blaze(w_shift, blaze_order, ok, grid, start, stop,
-                   flux_order=None):
+def _overlap_blaze(w_shift: np.ndarray, blaze_order: np.ndarray,
+                   ok: np.ndarray, grid: np.ndarray, start: int, stop: int,
+                   flux_order: Optional[np.ndarray] = None
+                   ) -> Optional[float]:
     """What this order carries as signal over the zone [start, stop].
 
     Used to arbitrate an overlap between two orders of the same parity: the
@@ -466,7 +486,9 @@ def _overlap_blaze(w_shift, blaze_order, ok, grid, start, stop,
     return float(np.median(values)) if values.size else None
 
 
-def resample_exposure(payload: dict, grid: np.ndarray, config: dict):
+def resample_exposure(
+        payload: Dict, grid: np.ndarray, config: Dict
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, int, List]:
     """Collapse one exposure's orders onto two rows of the destination grid.
 
     Row 0 holds the even orders, row 1 the odd ones. Because orders n and n+2
@@ -482,12 +504,12 @@ def resample_exposure(payload: dict, grid: np.ndarray, config: dict):
     (2, n_pixels) with the values already high-passed *on the destination
     grid*, and n_orders counts the orders that made it in.
     """
-    reg = config["registration"]
-    hip = config["highpass"]
-    observer_frame = reg["frame"] == "observer"
+    reg = config['registration']
+    hip = config['highpass']
+    observer_frame = reg['frame'] == 'observer'
 
-    berv = 0.0 if observer_frame else float(payload["meta"]["berv"])
-    target = 0.0 if observer_frame else float(reg["target_berv"])
+    berv = 0.0 if observer_frame else float(payload['meta']['berv'])
+    target = 0.0 if observer_frame else float(reg['target_berv'])
 
     n_pixels = grid.size
     values = np.zeros((2, n_pixels), dtype=np.float64)
@@ -496,8 +518,8 @@ def resample_exposure(payload: dict, grid: np.ndarray, config: dict):
     good = np.zeros((2, n_pixels), dtype=bool)
 
     order_good, orders = order_quality(payload, config)
-    flux, wave = payload["flux"], payload["wave"]
-    blaze, recon = payload["blaze"], payload["recon"]
+    flux, wave = payload['flux'], payload['wave']
+    blaze, recon = payload['blaze'], payload['recon']
 
     shift = float(doppler(berv) / doppler(target))
     last_stop = {0: -1, 1: -1}
@@ -507,23 +529,24 @@ def resample_exposure(payload: dict, grid: np.ndarray, config: dict):
     last_order = {0: None, 1: None}
     n_written = 0
 
-    edge = int(reg.get("edge_pixels", 1))
+    edge = int(reg.get('edge_pixels', 1))
     #: the bounds of the written segments, when the high-pass is deferred:
     #: the second pass must filter segment by segment, never across the gap
     #: that separates two orders of the same parity
     segments = []
     for order in orders:
-        # the last valid pixel beside every gap goes before the spline sees the
-        # order: a cubic spline bends toward the straight line the gap is filled
-        # with, and beside an OH core that is sky in a sample that reads as valid
+        # the last valid pixel beside every gap goes before the spline
+        # sees the order: a cubic spline bends toward the straight line
+        # the gap is filled with, and beside an OH core that is sky in
+        # a sample that reads as valid
         ok = prep.erode_edges(order_good[order], edge)
         if not ok.any():
             continue
         w_obs = wave[order]
         w_shift = w_obs * shift
         low, high = w_shift[ok].min(), w_shift[ok].max()
-        start = int(np.searchsorted(grid, low, side="left"))
-        stop = int(np.searchsorted(grid, high, side="right"))
+        start = int(np.searchsorted(grid, low, side='left'))
+        stop = int(np.searchsorted(grid, high, side='right'))
         parity = order % 2
         if stop <= start:
             continue
@@ -568,9 +591,10 @@ def resample_exposure(payload: dict, grid: np.ndarray, config: dict):
                 lo = max(0, start)
                 good[parity][lo:overlap_hi + 1] = False
                 sigma[parity][lo:overlap_hi + 1] = np.nan
-            log("orders of the same parity overlap near %.2f nm over %d"
-                " samples: the highest blaze is kept"
-                % (grid[zone[0]], zone[1] - zone[0] + 1), "warn")
+            msg = ('orders of the same parity overlap near {:.2f} nm over'
+                   ' {} samples: the highest blaze is kept')
+            margs = [grid[zone[0]], zone[1] - zone[0] + 1]
+            log(msg.format(*margs), 'warn')
         last_stop[parity] = stop - 1
         # what is needed to ask this order again what it carries over a zone
         # not known yet, that of its overlap with the next one
@@ -585,37 +609,41 @@ def resample_exposure(payload: dict, grid: np.ndarray, config: dict):
         deblazed = _filled(flux[order] / blaze[order], ok)
         seg_values, seg_good = prep.register(
             w_obs, deblazed, ok, berv, target, segment,
-            spline_order=reg["spline_order"], mask_threshold=reg["mask_threshold"],
+            spline_order=reg['spline_order'],
+            mask_threshold=reg['mask_threshold'],
         )
 
-        sig = _order_sigma(flux[order], recon[order], ok, payload["snr"][order])
+        sig = _order_sigma(flux[order], recon[order], ok,
+                          payload['snr'][order])
         seg_sigma, _ = prep.register(
-            w_obs, _filled(sig, ok & np.isfinite(sig)), ok, berv, target, segment,
-            spline_order=1, mask_threshold=reg["mask_threshold"],
+            w_obs, _filled(sig, ok & np.isfinite(sig)), ok, berv, target,
+            segment, spline_order=1, mask_threshold=reg['mask_threshold'],
         )
 
         seg_trans, trans_good = prep.register(
             w_obs, _filled(recon[order], ok), ok, berv, target, segment,
-            spline_order=reg["spline_order"], mask_threshold=reg["mask_threshold"],
+            spline_order=reg['spline_order'],
+            mask_threshold=reg['mask_threshold'],
         )
         seg_trans = np.where(trans_good, np.clip(seg_trans, 0.0, 1.0), 0.0)
 
-        # the high-pass runs here, on the destination grid, one order at a time.
-        # On the grid the pixel width is a fixed 0.5 km/s, so the filter has the
-        # same velocity width everywhere -- which it does not on native pixels.
+        # the high-pass runs here, on the destination grid, one order at
+        # a time. On the grid the pixel width is a fixed 0.5 km/s, so
+        # the filter has the same velocity width everywhere -- which it
+        # does not on native pixels.
         # And it is applied per order, never across the gap to the next
         # same-parity order, so the filter never interpolates over a hole.
-        if hip["method"] == "none":
-            with np.errstate(invalid="ignore", divide="ignore"):
+        if hip['method'] == 'none':
+            with np.errstate(invalid='ignore', divide='ignore'):
                 seg_values = np.where(seg_good & (seg_values > 0),
                                       np.log(np.abs(seg_values)), 0.0)
             hp_good = seg_good & np.isfinite(seg_values)
-        elif hip.get("against_template"):
+        elif hip.get('against_template'):
             # THE HIGH-PASS WAITS FOR THE TEMPLATE. Only the logarithm of
             # the flux is kept here; the filter will run in cube.py, on the
             # residual to a median template, once all exposures are read.
             # See preprocess.highpass_against_template for why.
-            with np.errstate(invalid="ignore", divide="ignore"):
+            with np.errstate(invalid='ignore', divide='ignore'):
                 seg_values = np.where(seg_good & (seg_values > 0),
                                       np.log(np.abs(seg_values)), 0.0)
             hp_good = seg_good & np.isfinite(seg_values)
@@ -623,7 +651,7 @@ def resample_exposure(payload: dict, grid: np.ndarray, config: dict):
         else:
             seg_values, hp_good = prep.highpass(
                 np.where(seg_good, seg_values, np.nan),
-                hip["window"], hip["polyorder"], hip["mode"],
+                hip['window'], hip['polyorder'], hip['mode'],
             )
             hp_good &= seg_good
         keep = hp_good & np.isfinite(seg_sigma) & (seg_sigma > 0)
@@ -633,7 +661,7 @@ def resample_exposure(payload: dict, grid: np.ndarray, config: dict):
         # filled by interpolation. Applied per order segment, so the rule never
         # reaches across the gap to the next order, and before the noise below
         # is measured, so that estimate sees the final mask.
-        iso = config["quality"].get("isolated_window")
+        iso = config['quality'].get('isolated_window')
         if iso:
             keep = prep.drop_isolated(keep, int(iso))
 
@@ -644,7 +672,7 @@ def resample_exposure(payload: dict, grid: np.ndarray, config: dict):
         # it is a weight that will pull the fit into whatever is making that
         # scatter. See preprocess.empirical_sigma for what this costs and why
         # a thermal background makes it necessary.
-        box = config["weights"].get("empirical_noise_box")
+        box = config['weights'].get('empirical_noise_box')
         if box:
             emp = prep.empirical_sigma(seg_values, keep, int(box))
             seg_sigma = np.where(np.isfinite(emp), np.maximum(seg_sigma, emp),
@@ -662,7 +690,8 @@ def resample_exposure(payload: dict, grid: np.ndarray, config: dict):
     return values, sigma, trans, good, n_written, segments
 
 
-def raw_block(payload: dict, grid: np.ndarray, a0: int, b0: int, config: dict):
+def raw_block(payload: Dict, grid: np.ndarray, a0: int, b0: int,
+              config: Dict) -> np.ndarray:
     """ln(flux) with no high-pass, on grid[a0:b0], one row per order parity.
 
     The figures draw the spectrum as it sits in the file, which the cube does
@@ -675,7 +704,7 @@ def raw_block(payload: dict, grid: np.ndarray, a0: int, b0: int, config: dict):
     differ from a full-grid resampling, inside a margin that exists for the
     shift anyway. float32, NaN where nothing was measured.
     """
-    cfg = dict(config, highpass=dict(config["highpass"], method="none"))
+    cfg = dict(config, highpass=dict(config['highpass'], method='none'))
     values, _sigma, _trans, good, _n, _seg = resample_exposure(
         payload, grid[a0:b0], cfg)
     return np.where(good, values, np.nan).astype(np.float32)

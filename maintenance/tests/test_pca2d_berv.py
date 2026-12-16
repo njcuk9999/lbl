@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 from astropy.table import Table
 
+from lbl.core import base_classes
 from lbl.pca2d import nights, readers
 from lbl.pca2d.figures import sequence
 
@@ -51,6 +52,7 @@ def test_the_bundles_of_a_night_take_the_profile_berv(tmp_path):
                                    berv_of=bervs.get, longitude=-70.73)
     assert len(set(labels)) == 2
     # no profile to ask: stops, rather than read the headers itself
-    with pytest.raises(RuntimeError, match='instrument profile'):
+    with pytest.raises(base_classes.LblPCA2DException,
+                       match='instrument profile'):
         nights.group_files(files, True, bundle=dict(berv=0.1),
                            longitude=-70.73)

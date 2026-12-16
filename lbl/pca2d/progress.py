@@ -30,12 +30,13 @@ import contextlib
 import os
 import sys
 import time
+from typing import Any, Iterator, Literal, Optional, Sized, cast
 
 from .logger import log
 
 try:
     from tqdm.auto import tqdm as _tqdm
-except ImportError:                                           # pragma: no cover
+except ImportError:  # pragma: no cover
     _tqdm = None
 
 
@@ -44,7 +45,7 @@ except ImportError:                                           # pragma: no cover
 _label = None
 
 
-def set_label(label):
+def set_label(label: Optional[str]) -> None:
     """Name the unit of work every bar opened from now on belongs to.
 
     A setter and not a context manager on purpose: the loop that uses it has
@@ -55,18 +56,18 @@ def set_label(label):
     _label = label
 
 
-def _labelled(desc):
+def _labelled(desc: Optional[str]) -> str:
     """`desc` with the current label in front of it, if there is one."""
     if _label and desc:
-        return "%s: %s" % (_label, desc)
-    return desc or _label or ""
+        return f'{_label}: {desc}'
+    return desc or _label or ''
 
 
 #: how often a loop with no bar to draw says where it has got to
 _SAY_EVERY = 30.0
 
 
-def _drawn():
+def _drawn() -> bool:
     """Whether a bar can be drawn where this run's output is going.
 
     A terminal, or a program that reads the run's output and asks for bars
@@ -74,10 +75,12 @@ def _drawn():
     carriage-returned line in place, so a bar is a bar there too. A log file
     is neither, and a bar in one is a mile of half-drawn lines.
     """
-    return sys.stderr.isatty() or os.environ.get("LBL_PROGRESS_BARS") == "1"
+    return sys.stderr.isatty() or os.environ.get('LBL_PROGRESS_BARS') == '1'
 
 
-def bar(iterable=None, total=None, desc="", unit="it", **kwargs):
+def bar(iterable: Optional[Any] = None,
+        total: Optional[int] = None, desc: str = '', unit: str = 'it',
+        **kwargs: Any) -> Any:
     """A progress bar that leaves nothing behind when it finishes.
 
     Where no bar can be drawn, the loop narrates itself instead: one line every
@@ -92,7 +95,7 @@ def bar(iterable=None, total=None, desc="", unit="it", **kwargs):
     desc = _labelled(desc)
     if not _drawn():
         return _Narrator(iterable, total, desc, unit)
-    if _tqdm is None:                                         # pragma: no cover
+    if _tqdm is None:  # pragma: no cover
         return iterable if iterable is not None else _Null()
     return _tqdm(iterable, total=total, desc=desc, unit=unit, leave=False,
                  file=sys.stderr, dynamic_ncols=True, **kwargs)
@@ -107,76 +110,80 @@ class _Narrator:
     log somebody reads, not a log somebody greps through.
     """
 
-    def __init__(self, iterable=None, total=None, desc="", unit="it",
-                 every=_SAY_EVERY):
+    def __init__(self, iterable: Optional[Any] = None,
+                 total: Optional[int] = None, desc: str = '',
+                 unit: str = 'it', every: float = _SAY_EVERY) -> None:
         self.iterable = iterable
-        self.unit = unit or "it"
-        self.desc = desc or "working"
+        self.unit = unit or 'it'
+        self.desc = desc or 'working'
         self.every = every
         if total is None:
-            total = len(iterable) if hasattr(iterable, "__len__") else None
+            total = (len(cast(Sized, iterable))
+                     if hasattr(iterable, '__len__') else None)
         self.total = total
         self.done = 0
         self.started = self.last = time.time()
 
-    def __iter__(self):
+    def __iter__(self) -> Iterator[Any]:
         for item in self.iterable if self.iterable is not None else ():
             yield item
             self.update()
 
-    def update(self, n=1):
-        self.done += n
+    def update(self, increment: int = 1) -> None:
+        self.done += increment
         now = time.time()
         if now - self.last >= self.every:
             self.last = now
             self._say(now)
 
-    def _say(self, now):
+    def _say(self, now: float) -> None:
         elapsed = now - self.started
         rate = self.done / elapsed if elapsed > 0 else 0.0
-        where = ("%d/%d" % (self.done, self.total) if self.total
-                 else "%d" % self.done)
-        left = ""
+        where = (f'{self.done}/{self.total}' if self.total
+                 else f'{self.done}')
+        unit_label = self.unit + ('s' if self.done != 1 else '')
+        left = ''
         if self.total and rate > 0 and self.done < self.total:
-            left = ", about %s left" % human((self.total - self.done) / rate)
-        log("%s: %s %s, %.1f %s/s%s"
-            % (self.desc, where, self.unit + ("s" if self.done != 1 else ""),
-               rate, self.unit, left), "value")
+            left = f', about {human((self.total - self.done) / rate)} left'
+        log(
+            f'{self.desc}: {where} {unit_label}, {rate:.1f} '
+            f'{self.unit}/s{left}',
+            'value')
 
-    def set_postfix_str(self, *a, **k):
+    def set_postfix_str(self, *args: Any, **kwargs: Any) -> None:
         pass
 
-    def close(self):
+    def close(self) -> None:
         pass
 
-    def __enter__(self):
+    def __enter__(self) -> '_Narrator':
         return self
 
-    def __exit__(self, *a):
+    def __exit__(self, *exc_info: Any) -> Literal[False]:
         return False
 
 
-class _Null:                                                  # pragma: no cover
+class _Null:  # pragma: no cover
     """What `bar` returns without tqdm, so callers need no special case."""
 
-    def update(self, *a, **k):
+    def update(self, *args: Any, **kwargs: Any) -> None:
         pass
 
-    def close(self):
+    def close(self) -> None:
         pass
 
-    def set_postfix_str(self, *a, **k):
+    def set_postfix_str(self, *args: Any, **kwargs: Any) -> None:
         pass
 
-    def __enter__(self):
+    def __enter__(self) -> '_Null':
         return self
 
-    def __exit__(self, *a):
+    def __exit__(self, *exc_info: Any) -> Literal[False]:
         return False
 
 
 @contextlib.contextmanager
-def stage(title, level="info"):
+def stage(title: str, level: str = 'info') -> Iterator[None]:
     """Announce a phase, then say how long it took.
 
     The closing line is the useful one: it turns "the run has been going for
@@ -189,24 +196,25 @@ def stage(title, level="info"):
         yield
     finally:
         seconds = time.time() - started
-        log("%s: %s" % (title, human(seconds)), "value")
+        log(f'{title}: {human(seconds)}', 'value')
 
 
-def human(seconds):
+def human(seconds: float) -> str:
     """A duration a person reads at a glance."""
     seconds = float(seconds)
     if seconds < 90:
-        return "%.1f s" % seconds
+        return f'{seconds:.1f} s'
     if seconds < 5400:
-        return "%d min %02d s" % (int(seconds // 60), int(seconds % 60))
-    return "%d h %02d min" % (int(seconds // 3600), int((seconds % 3600) // 60))
+        return f'{int(seconds // 60)} min {int(seconds % 60):02d} s'
+    return (f'{int(seconds // 3600)} h '
+            f'{int((seconds % 3600) // 60):02d} min')
 
 
-def size(nbytes):
+def size(nbytes: float) -> str:
     """Bytes, in the unit a person would have used."""
     nbytes = float(nbytes)
-    for unit in ("B", "kB", "MB", "GB", "TB"):
-        if abs(nbytes) < 1024 or unit == "TB":
-            return "%.1f %s" % (nbytes, unit)
+    for unit in ('B', 'kB', 'MB', 'GB', 'TB'):
+        if abs(nbytes) < 1024 or unit == 'TB':
+            return f'{nbytes:.1f} {unit}'
         nbytes /= 1024
-    return "%.1f TB" % nbytes                                 # pragma: no cover
+    return f'{nbytes:.1f} TB'  # pragma: no cover

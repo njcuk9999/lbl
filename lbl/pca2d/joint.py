@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import os
 import shutil
+from typing import Any, Dict, Optional, Sequence, Tuple
 
 import numpy as np
 from astropy.table import Table, vstack
@@ -38,19 +39,23 @@ from .logger import log
 EXPOSURE_STRIDE = 1000000
 
 
-def joint_name(objects):
-    """STAR_A+STAR_B+STAR_C: the folder and the cache key a joint run is under."""
-    return "+".join(str(o) for o in objects)
+def joint_name(objects: Sequence[Any]) -> str:
+    """STAR_A+STAR_B+STAR_C: the folder and the cache key a joint run is
+    under."""
+    return '+'.join(str(o) for o in objects)
 
 
-def cube_path(cache_dir, fmt, key, objects):
-    """Where the joint cube lives, keyed by the configuration and the objects."""
+def cube_path(cache_dir: str, fmt: str, key: str,
+              objects: Sequence[Any]) -> str:
+    """Where the joint cube lives, keyed by the configuration and the
+    objects."""
     import hashlib
     stamp = hashlib.sha1(joint_name(objects).encode()).hexdigest()[:6]
-    return os.path.join(cache_dir, "cube_%s_%s_j%s" % (fmt, key, stamp))
+    name = 'cube_{0}_{1}_j{2}'.format(fmt, key, stamp)
+    return os.path.join(cache_dir, name)
 
 
-def merge_snippets(cubes, target):
+def merge_snippets(cubes: Sequence[str], target: str) -> int:
     """Carry the members' raw-flux snippets into the joint cube.
 
     Each cube keeps the raw flux around every figure window, written while the
@@ -66,16 +71,16 @@ def merge_snippets(cubes, target):
     """
     from . import cache as _cache
 
-    blocks = {}
+    blocks: Dict[Tuple[int, int], Dict[str, Any]] = {}
     for cube in cubes:
-        folder = os.path.join(cube, "snippets")
+        folder = os.path.join(cube, 'snippets')
         if not os.path.isdir(folder):
             continue
         for name in sorted(os.listdir(folder)):
-            if not name.startswith("cols_") or not name.endswith(".npz"):
+            if not name.startswith('cols_') or not name.endswith('.npz'):
                 continue
             try:
-                a0, b0 = (int(v) for v in name[5:-4].split("_"))
+                a0, b0 = (int(v) for v in name[5:-4].split('_'))
             except ValueError:
                 continue
             stored = _cache.read_snippet(cube, a0, b0)
@@ -84,12 +89,15 @@ def merge_snippets(cubes, target):
     for (a0, b0), by_file in sorted(blocks.items()):
         _cache.write_snippet(target, a0, b0, by_file)
     if blocks:
-        log("  carried %d snippet blocks, %d spectra in all, into the joint cube"
-            % (len(blocks), len(next(iter(blocks.values())))))
+        msg = ('  carried {0} snippet blocks, {1} spectra in all, into'
+               ' the joint cube')
+        margs = [len(blocks), len(next(iter(blocks.values())))]
+        log(msg.format(*margs))
     return len(blocks)
 
 
-def build(cubes, objects, path, config_file=None, chunk=64):
+def build(cubes: Sequence[str], objects: Sequence[Any], path: str,
+          config_file: Optional[str] = None, chunk: int = 64) -> int:
     """Write the joint cube of `cubes`, in that order, at `path`.
 
     The rows are copied a chunk at a time through memory maps: three arrays of
@@ -97,99 +105,109 @@ def build(cubes, objects, path, config_file=None, chunk=64):
     once. Returns the number of rows written.
     """
     gone = [(name, c) for name, c in zip(objects, cubes)
-            if not os.path.exists(os.path.join(c, "grid.npy"))]
+            if not os.path.exists(os.path.join(c, 'grid.npy'))]
     if gone:
         # the caller builds what is missing before coming here (cli.
         # run_joint_cube), so reaching this means it could not. Said in words,
         # because np.load's own error names a grid.npy and nothing else
-        raise SystemExit(
-            "the joint cube is made of the objects' own cubes and %s not"
-            " there: %s. Each is written by the cube stage, so run this"
-            " configuration with the cube stage in it; if it was there a"
-            " moment ago, something emptied the cache while the run was going."
-            % ("is" if len(gone) == 1 else "are",
-               ", ".join("%s (%s)" % (name, path) for name, path in gone)))
-    grids = [np.load(os.path.join(c, "grid.npy")) for c in cubes]
+        is_are = 'is' if len(gone) == 1 else 'are'
+        listed = ', '.join('{0} ({1})'.format(name, path)
+                           for name, path in gone)
+        emsg = ("the joint cube is made of the objects' own cubes and {0}"
+                ' not there: {1}. Each is written by the cube stage, so'
+                ' run this configuration with the cube stage in it; if'
+                ' it was there a moment ago, something emptied the cache'
+                ' while the run was going.')
+        eargs = [is_are, listed]
+        raise SystemExit(emsg.format(*eargs))
+    grids = [np.load(os.path.join(c, 'grid.npy')) for c in cubes]
     for name, grid in zip(objects, grids):
         if grid.shape != grids[0].shape or not np.allclose(grid, grids[0]):
-            raise SystemExit("%s was built on another grid: a joint fit needs"
-                             " one domain, one step and one high pass for every"
-                             " object" % name)
-    metas = [Table.read(os.path.join(c, "meta.fits")) for c in cubes]
+            emsg = ('{0} was built on another grid: a joint fit needs'
+                    ' one domain, one step and one high pass for every'
+                    ' object')
+            eargs = [name]
+            raise SystemExit(emsg.format(*eargs))
+    metas = [Table.read(os.path.join(c, 'meta.fits')) for c in cubes]
     # with orbits for some members only (registration.orbits), the others'
     #   star frame is their BERV and their Keplerian zero: said so, rather than
     #   left masked by the outer join, where a masked BERV reads as anything
-    if any("berv_bary" in meta.colnames for meta in metas):
+    if any('berv_bary' in meta.colnames for meta in metas):
         for meta in metas:
-            if "berv_bary" not in meta.colnames:
-                meta["berv_bary"] = np.asarray(meta["berv"], dtype=float)
-            if "vstar" not in meta.colnames:
-                meta["vstar"] = np.zeros(len(meta))
+            if 'berv_bary' not in meta.colnames:
+                meta['berv_bary'] = np.asarray(meta['berv'], dtype=float)
+            if 'vstar' not in meta.colnames:
+                meta['vstar'] = np.zeros(len(meta))
     # the observer's BERV (readers.observer_berv), missing from a cube that
     #   does not carry it: its applied BERV, as the river plots then take it
-    if any("berv_obs" in meta.colnames for meta in metas):
+    if any('berv_obs' in meta.colnames for meta in metas):
         for meta in metas:
-            if "berv_obs" not in meta.colnames:
-                meta["berv_obs"] = np.asarray(meta["berv"], dtype=float)
+            if 'berv_obs' not in meta.colnames:
+                meta['berv_obs'] = np.asarray(meta['berv'], dtype=float)
     rows = [len(m) for m in metas]
     total = int(sum(rows))
-    has_trans = all(os.path.exists(os.path.join(c, "trans.npy")) for c in cubes)
+    has_trans = all(os.path.exists(os.path.join(c, 'trans.npy'))
+                    for c in cubes)
 
-    tmp = path + ".tmp"
+    tmp = path + '.tmp'
     shutil.rmtree(tmp, ignore_errors=True)
     os.makedirs(tmp, exist_ok=True)
-    np.save(os.path.join(tmp, "grid.npy"), grids[0])
+    np.save(os.path.join(tmp, 'grid.npy'), grids[0])
     n_pixels = grids[0].size
-    names = ["data.npy", "sigma.npy"] + (["trans.npy"] if has_trans else [])
+    names = ['data.npy', 'sigma.npy'] + (['trans.npy'] if has_trans else [])
     out = {name: np.lib.format.open_memmap(
-        os.path.join(tmp, name), mode="w+", dtype=np.float32,
+        os.path.join(tmp, name), mode='w+', dtype=np.float32,
         shape=(total, n_pixels)) for name in names}
     start = 0
     for cube, name, n in zip(cubes, objects, rows):
         for what in names:
-            source = np.load(os.path.join(cube, what), mmap_mode="r")
+            source = np.load(os.path.join(cube, what), mmap_mode='r')
             for a in range(0, n, chunk):
                 b = min(a + chunk, n)
                 out[what][start + a:start + b] = source[a:b]
             del source
-        log("  %-10s %4d rows from %s" % (name, n, os.path.basename(cube)))
+        msg = '  {0:<10} {1:>4} rows from {2}'
+        margs = [name, n, os.path.basename(cube)]
+        log(msg.format(*margs))
         start += n
     for handle in out.values():
         handle.flush()
     del out
 
     stacked = []
-    for k, (meta, name) in enumerate(zip(metas, objects)):
+    for obj_index, (meta, name) in enumerate(zip(metas, objects)):
         meta = meta.copy()
-        parity = (np.asarray(meta["parity"], dtype=int)
-                  if "parity" in meta.colnames else np.zeros(len(meta), dtype=int))
-        meta["parity"] = 2 * k + (parity % 2)
-        exposure = (np.asarray(meta["exposure"], dtype=int)
-                    if "exposure" in meta.colnames else np.arange(len(meta)))
-        meta["exposure"] = exposure + k * EXPOSURE_STRIDE
-        meta["object"] = [str(name)] * len(meta)
+        parity = (np.asarray(meta['parity'], dtype=int)
+                  if 'parity' in meta.colnames
+                  else np.zeros(len(meta), dtype=int))
+        meta['parity'] = 2 * obj_index + (parity % 2)
+        exposure = (np.asarray(meta['exposure'], dtype=int)
+                    if 'exposure' in meta.colnames else np.arange(len(meta)))
+        meta['exposure'] = exposure + obj_index * EXPOSURE_STRIDE
+        meta['object'] = [str(name)] * len(meta)
         stacked.append(meta)
-    vstack(stacked, join_type="outer").write(os.path.join(tmp, "meta.fits"),
+    vstack(stacked, join_type='outer').write(os.path.join(tmp, 'meta.fits'),
                                              overwrite=True)
     # which exposure went into which row, every member's: a joint fit of
     # bundled nights is corrected by membership like a solo one
     from .cube import MEMBERS_FILE
     lists = [os.path.join(c, MEMBERS_FILE) for c in cubes]
     if all(os.path.exists(p) for p in lists):
-        vstack([Table.read(p, format="ascii.csv") for p in lists]).write(
-            os.path.join(tmp, MEMBERS_FILE), format="ascii.csv",
+        vstack([Table.read(p, format='ascii.csv') for p in lists]).write(
+            os.path.join(tmp, MEMBERS_FILE), format='ascii.csv',
             overwrite=True)
     if config_file and os.path.exists(config_file):
-        shutil.copy(config_file, os.path.join(tmp, "cube_config.yaml"))
+        shutil.copy(config_file, os.path.join(tmp, 'cube_config.yaml'))
     merge_snippets(cubes, tmp)
     shutil.rmtree(path, ignore_errors=True)
     os.rename(tmp, path)
-    log("joint cube %s: %d rows, %d objects, %d columns"
-        % (path, total, len(objects), n_pixels), "value")
+    msg = 'joint cube {0}: {1} rows, {2} objects, {3} columns'
+    margs = [path, total, len(objects), n_pixels]
+    log(msg.format(*margs), 'value')
     return total
 
 
-def star_group(objects, name):
+def star_group(objects: Sequence[Any], name: Any) -> int:
     """The first star-spectrum group of an object: 2 * its index.
 
     The correction of that object's files adds the order parity to it, so the

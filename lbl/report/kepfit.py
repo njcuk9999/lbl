@@ -16,13 +16,18 @@ instrument). The errors of the K are those of the least squares at that
 jitter. K is not forced positive: a K consistent with zero, or negative,
 says that the velocities do not see the planet at that period and phase.
 """
+from typing import Any, Dict, Optional, Sequence, Tuple
+
 import numpy as np
 from scipy.optimize import minimize_scalar
 
+from lbl.core import base_classes
 from lbl.science import planets as kepler
 
+LblException = base_classes.LblException
 
-def basis(bjd, planet):
+
+def basis(bjd: np.ndarray, planet: Dict[str, Any]) -> np.ndarray:
     """The velocity of a circular orbit of K = 1 at the planet's period and
     time of inferior conjunction, at these times [BJD]"""
     orbit = dict(period=float(planet['period']), t0=float(planet['t0']),
@@ -30,7 +35,8 @@ def basis(bjd, planet):
     return kepler.orbit_velocity(bjd, orbit)
 
 
-def _solve(design, values, variance):
+def _solve(design: np.ndarray, values: np.ndarray, variance: np.ndarray
+          ) -> Tuple[np.ndarray, np.ndarray]:
     """Weighted least squares: (coefficients, their covariance)"""
     root = 1.0 / np.sqrt(variance)
     matrix = design * root[:, None]
@@ -38,7 +44,9 @@ def _solve(design, values, variance):
     return cov @ (matrix.T @ (values * root)), cov
 
 
-def fit(bjd, vrad, svrad, planets, known=()):
+def fit(bjd: np.ndarray, vrad: np.ndarray, svrad: np.ndarray,
+       planets: Sequence[Dict[str, Any]],
+       known: Sequence[Dict[str, Any]] = ()) -> Dict[str, Any]:
     """
     Fit the offset and the K of the planets, with a jitter
 
@@ -66,10 +74,11 @@ def fit(bjd, vrad, svrad, planets, known=()):
     design = np.column_stack([np.ones_like(time)] +
                              [basis(time, planet) for planet in planets])
     if len(time) <= design.shape[1] + 1:
-        raise ValueError('%d velocities for %d parameters'
-                         % (len(time), design.shape[1] + 1))
+        emsg = '{0} velocities for {1} parameters'
+        eargs = [len(time), design.shape[1] + 1]
+        raise LblException(emsg.format(*eargs))
 
-    def minus_two_log_like(jitter):
+    def minus_two_log_like(jitter: float) -> float:
         variance = error ** 2 + jitter ** 2
         coef, _ = _solve(design, values, variance)
         resid = values - design @ coef
@@ -102,7 +111,8 @@ def fit(bjd, vrad, svrad, planets, known=()):
                 dof=int(dof), nfit=int(len(time)))
 
 
-def model(result, bjd, offset=True, known=True, skip=None):
+def model(result: Dict[str, Any], bjd: np.ndarray, offset: bool = True,
+         known: bool = True, skip: Optional[int] = None) -> np.ndarray:
     """
     The velocity of the fitted model at these times [BJD]
 

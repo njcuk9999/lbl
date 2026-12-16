@@ -43,11 +43,13 @@ from __future__ import annotations
 import functools
 import os
 import warnings
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
+from lbl.core.base_classes import LblPCA2DException
 from lbl.core.math import mad_to_sigma
 
-def sources_of(name):
+def sources_of(name: str) -> Tuple[str, ...]:
     """The data sources LBL has a class for, for the instrument it calls
     `name` (lbl.instruments.select.InstDict), in its order; () when it knows
     no such instrument."""
@@ -56,7 +58,8 @@ def sources_of(name):
     return tuple((select.InstDict.get(str(name).upper()) or {}).keys())
 
 
-def instrument(name, data_source, config_file=None):
+def instrument(name: str, data_source: str,
+               config_file: Optional[str] = None) -> Any:
     """The LBL class that reads this instrument, instantiated.
 
     `parse=False` is what allows it to be instantiated from code rather than
@@ -71,14 +74,14 @@ def instrument(name, data_source, config_file=None):
     kwargs = dict(instrument=str(name), data_source=str(data_source),
                   data_type='SCIENCE')
     if config_file:
-        kwargs["config_file"] = os.path.abspath(config_file)
+        kwargs['config_file'] = os.path.abspath(config_file)
     args = select.parse_args(
-        ["INSTRUMENT", "DATA_SOURCE", "DATA_TYPE", "INPUT_FILE"],
+        ['INSTRUMENT', 'DATA_SOURCE', 'DATA_TYPE', 'INPUT_FILE'],
         kwargs, __name__, parse=False)
     return select.load_instrument(args, plogger=None)
 
 
-def _lbl_root():
+def _lbl_root() -> Optional[str]:
     """The folder of the ACTUALLY installed LBL package, or None.
 
     Three paths, from the most direct to the most stubborn, because the
@@ -97,38 +100,39 @@ def _lbl_root():
     import importlib.util
     import sys
 
-    spec = importlib.util.find_spec("lbl")
+    spec = importlib.util.find_spec('lbl')
     if spec is not None and spec.origin:
         return os.path.dirname(spec.origin)
     for entry in sys.path:
-        candidate = os.path.join(entry, "lbl", "__init__.py")
+        candidate = os.path.join(entry, 'lbl', '__init__.py')
         if os.path.exists(candidate):
             return os.path.dirname(candidate)
     try:
-        dist = metadata.distribution("lbl")
+        dist = metadata.distribution('lbl')
     except Exception:                                          # noqa: BLE001
         return None
     for item in dist.files or []:
-        if item.parts[:2] == ("lbl", "__init__.py"):
+        if item.parts[:2] == ('lbl', '__init__.py'):
             return os.path.dirname(str(dist.locate_file(item)))
     # an editable install: the finder set up by the .pth knows where the code
     # is, and says so in its MAPPING table
     for item in dist.files or []:
         text = str(item)
-        if "__editable___" in text and text.endswith("_finder.py"):
+        if '__editable___' in text and text.endswith('_finder.py'):
             try:
                 path = str(dist.locate_file(item))
-                source = open(path, encoding="utf-8").read()
+                source = open(path, encoding='utf-8').read()
             except Exception:                                  # noqa: BLE001
                 continue
             import re
-            found = re.search(r"['\"]lbl['\"]\s*:\s*['\"]([^'\"]+)['\"]", source)
+            found = re.search(
+                r"['\"]lbl['\"]\s*:\s*['\"]([^'\"]+)['\"]", source)
             if found and os.path.isdir(found.group(1)):
                 return found.group(1)
     return None
 
 
-def _lbl_science(name):
+def _lbl_science(name: str) -> Optional[Any]:
     """A module of lbl.science, even when the data folder masks it.
 
     THE TRAP: a working folder can hold an `lbl/` folder that is an LBL DATA
@@ -149,27 +153,30 @@ def _lbl_science(name):
     import importlib
     import sys
 
-    full = "lbl.science.%s" % name
+    full = 'lbl.science.{0}'.format(name)
     if full in sys.modules:
         return sys.modules[full]
     try:
         root = _lbl_root()
         if root is not None:
-            package = importlib.import_module("lbl")
-            paths = list(getattr(package, "__path__", []))
+            package = importlib.import_module('lbl')
+            paths = list(getattr(package, '__path__', []))
             if root not in paths:
                 package.__path__ = [root] + paths
                 # lbl.science may have been resolved before the repair: it
                 # then carries the data folder's path and must be forgotten
-                for key in [k for k in sys.modules
-                            if k == "lbl.science" or k.startswith("lbl.science.")]:
+                stale = [module_key for module_key in sys.modules
+                        if module_key == 'lbl.science'
+                        or module_key.startswith('lbl.science.')]
+                for key in stale:
                     del sys.modules[key]
         return importlib.import_module(full)
     except Exception:                                          # noqa: BLE001
         return None
 
 
-def tapas_transmission(inst, wave, model_dir, airmass=1.0):
+def tapas_transmission(inst: Any, wave: np.ndarray, model_dir: Optional[str],
+                       airmass: float = 1.0) -> Optional[np.ndarray]:
     """The telluric transmission on `wave`, from LBL's TAPAS model.
 
     APERO writes the transmission it divided out into the t.fits (Recon), and
@@ -180,7 +187,7 @@ def tapas_transmission(inst, wave, model_dir, airmass=1.0):
     Returns None when the model is not there, which the caller must accept:
     with no transmission, the cuts that depend on it are simply inactive.
     """
-    tellu_clean = _lbl_science("tellu_clean")
+    tellu_clean = _lbl_science('tellu_clean')
     if tellu_clean is None:
         return None
     # LBL copies the TAPAS file into <DATA_DIR>/other/ before reading it, and
@@ -189,8 +196,8 @@ def tapas_transmission(inst, wave, model_dir, airmass=1.0):
     # construction, <DATA_DIR>/models, so its parent is the answer. It is
     # never overwritten when a campaign has already set it.
     try:
-        if not inst.params.get("DATA_DIR"):
-            inst.params.set("DATA_DIR",
+        if not inst.params.get('DATA_DIR'):
+            inst.params.set('DATA_DIR',
                             os.path.dirname(os.path.abspath(model_dir)))
     except Exception:                                          # noqa: BLE001
         pass
@@ -205,7 +212,7 @@ def tapas_transmission(inst, wave, model_dir, airmass=1.0):
     # exposure's airmass
     out = np.ones_like(np.asarray(wave, dtype=float))
     with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
+        warnings.simplefilter('ignore')
         for spline in (splines if isinstance(splines, (list, tuple))
                        else [splines]):
             try:
@@ -217,7 +224,8 @@ def tapas_transmission(inst, wave, model_dir, airmass=1.0):
     return out
 
 
-def order_snr(flux, header_snr=None, n_orders=None):
+def order_snr(flux: np.ndarray, header_snr: Optional[np.ndarray] = None,
+              n_orders: Optional[int] = None) -> np.ndarray:
     """The signal-to-noise ratio per order.
 
     The header's when the instrument writes it (APERO does, EXTSNxxx),
@@ -229,19 +237,22 @@ def order_snr(flux, header_snr=None, n_orders=None):
         return np.asarray(header_snr, dtype=float)
     flux = np.atleast_2d(np.asarray(flux, dtype=float))
     out = np.full(flux.shape[0], np.nan)
-    for i, row in enumerate(flux):
+    for order_it, row in enumerate(flux):
         good = np.isfinite(row) & (row > 0)
         if good.sum() < 16:
             continue
         level = float(np.median(row[good]))
         step = np.diff(row[good])
-        noise = mad_to_sigma * float(np.median(np.abs(step - np.median(step))))
+        noise = mad_to_sigma * float(
+            np.median(np.abs(step - np.median(step))))
         # the difference of two neighbours has sqrt(2) times the noise of one
-        out[i] = level / (noise / np.sqrt(2.0)) if noise > 0 else np.nan
+        out[order_it] = (level / (noise / np.sqrt(2.0))
+                         if noise > 0 else np.nan)
     return out if n_orders is None else out[:n_orders]
 
 
-def parity_is_safe(wave, tolerance=0.0):
+def parity_is_safe(wave: np.ndarray,
+                   tolerance: float = 0.0) -> Tuple[bool, float]:
     """(true if orders n and n+2 do not overlap, the worst overlap).
 
     pca2d puts the even orders on one row and the odd ones on the other, which
@@ -252,17 +263,17 @@ def parity_is_safe(wave, tolerance=0.0):
     """
     wave = np.atleast_2d(np.asarray(wave, dtype=float))
     worst = 0.0
-    for i in range(wave.shape[0] - 2):
-        a, b = wave[i], wave[i + 2]
-        if not (np.isfinite(a).any() and np.isfinite(b).any()):
+    for order_it in range(wave.shape[0] - 2):
+        wave_i, wave_i2 = wave[order_it], wave[order_it + 2]
+        if not (np.isfinite(wave_i).any() and np.isfinite(wave_i2).any()):
             continue
-        lo, hi = np.nanmax(a), np.nanmin(b)
-        if np.isfinite(lo) and np.isfinite(hi):
-            worst = max(worst, float(lo - hi))
+        order_max, next_min = np.nanmax(wave_i), np.nanmin(wave_i2)
+        if np.isfinite(order_max) and np.isfinite(next_min):
+            worst = max(worst, float(order_max - next_min))
     return worst <= float(tolerance), worst
 
 
-def _doppler(velocity_kms):
+def _doppler(velocity_kms: float) -> float:
     """The wavelength ratio for a velocity, RELATIVISTIC.
 
     A single Doppler in the repository, the one in grids:
@@ -275,7 +286,8 @@ def _doppler(velocity_kms):
     return float(doppler(float(velocity_kms)))
 
 
-def berv_of(inst, header, from_header=None):
+def berv_of(inst: Any, header: Any,
+           from_header: Optional[float] = None) -> float:
     """The BERV to apply to this spectrum, in km/s, as LBL decides it.
 
     NOT THE HEADER'S. The question is not "what was the barycentric motion",
@@ -301,11 +313,11 @@ def berv_of(inst, header, from_header=None):
         try:
             return float(from_header)
         except (TypeError, ValueError):
-            return float("nan")
+            return float('nan')
     return float(value) / 1000.0
 
 
-def observer_berv(inst, header):
+def observer_berv(inst: Any, header: Any) -> float:
     """The observer's BERV in km/s, from LBL's instrument profile, as its
     recipes take it: get_berv, what is left to apply to reach the star's
     frame (the whole BERV for a grid in the observer's frame), plus
@@ -324,11 +336,11 @@ def observer_berv(inst, header):
     except InjectionError:
         raise
     except Exception:                                          # noqa: BLE001
-        return float("nan")
+        return float('nan')
     return value / 1000.0
 
 
-def as_science(inst, path):
+def as_science(inst: Any, path: str) -> Any:
     """The profile as a recipe runs it on this spectrum: OBJECT_SCIENCE its
     object, the folder it is in, when the profile has none (a get_berv can
     read it, to give no BERV for an FP; without it, it raises, and the BERV
@@ -341,8 +353,8 @@ def as_science(inst, path):
     except Exception:                                          # noqa: BLE001
         pass
     try:
-        if not inst.params.get("OBJECT_SCIENCE"):
-            inst.params.set("OBJECT_SCIENCE", value=os.path.basename(
+        if not inst.params.get('OBJECT_SCIENCE'):
+            inst.params.set('OBJECT_SCIENCE', value=os.path.basename(
                 os.path.dirname(os.path.abspath(str(path)))),
                 source=__name__)
     except Exception:                                          # noqa: BLE001
@@ -351,23 +363,23 @@ def as_science(inst, path):
 
 
 @functools.lru_cache(maxsize=8)
-def profile(name, data_source):
+def profile(name: str, data_source: str) -> Any:
     """LBL's instrument profile, made once per instrument and source"""
     return instrument(name, data_source)
 
 
-def profile_of(config, inst=None):
+def profile_of(config: Dict, inst: Optional[Any] = None) -> Any:
     """LBL's instrument profile of a configuration (its `lbl` block, as
     read() is given it), or `inst` when given"""
     if inst is not None:
         return inst
-    block = config.get("lbl") or {}
-    name = block.get("instrument") or (config.get("input") or {}).get(
-        "instrument")
-    return profile(str(name), str(block.get("data_source")))
+    block = config.get('lbl') or {}
+    name = block.get('instrument') or (config.get('input') or {}).get(
+        'instrument')
+    return profile(str(name), str(block.get('data_source')))
 
 
-def profile_header(inst, path):
+def profile_header(inst: Any, path: str) -> Any:
     """A spectrum's header as LBL's template recipe reads it to take its
     BERV (lbl_template._load_template_header): the keys the template uses,
     else the whole header"""
@@ -375,7 +387,8 @@ def profile_header(inst, path):
     return _load_template_header(inst, path)
 
 
-def file_observer_berv(config, path, inst=None):
+def file_observer_berv(config: Dict, path: str,
+                       inst: Optional[Any] = None) -> float:
     """observer_berv of a file, its header read as the template recipe
     reads it"""
     from lbl.science.injection import InjectionError
@@ -385,10 +398,11 @@ def file_observer_berv(config, path, inst=None):
     except InjectionError:
         raise
     except Exception:                                          # noqa: BLE001
-        return float("nan")
+        return float('nan')
 
 
-def file_drs_mode(config, path, inst=None):
+def file_drs_mode(config: Dict, path: str,
+                  inst: Optional[Any] = None) -> str:
     """The instrument mode of a file (KW_DRS_MODE of LBL's profile, else the
     keywords input.header_keys gives drs_mode), from its primary header or
     its first extension's; '' when it has none"""
@@ -396,12 +410,12 @@ def file_drs_mode(config, path, inst=None):
 
     wanted = []
     try:
-        named = profile_of(config, inst).params["KW_DRS_MODE"]
+        named = profile_of(config, inst).params['KW_DRS_MODE']
         wanted += list(named) if isinstance(named, (list, tuple)) else [named]
     except Exception:                                          # noqa: BLE001
         pass
-    wanted += list(((config.get("input") or {}).get("header_keys") or {})
-                   .get("drs_mode") or [])
+    wanted += list(((config.get('input') or {}).get('header_keys') or {})
+                   .get('drs_mode') or [])
     wanted = [name for name in wanted if name]
     for extension in (0, 1):
         try:
@@ -412,10 +426,12 @@ def file_drs_mode(config, path, inst=None):
             value = header.get(name)
             if value is not None and str(value).strip():
                 return str(value).strip()
-    return ""
+    return ''
 
 
-def choose_drs_modes(config, files, inst=None):
+def choose_drs_modes(config: Dict, files: List[str],
+                     inst: Optional[Any] = None
+                     ) -> Tuple[Optional[List], str]:
     """The modes a run keeps, when quality.drs_modes gives GROUPS of modes
     (a list of lists, such as HARPS's HAM and EGGS fibres): the group most
     of `files` are in, read in their headers (the first group listed on a
@@ -424,27 +440,29 @@ def choose_drs_modes(config, files, inst=None):
     :return: (modes, message): the modes to keep (a plain list, or None),
         and what was chosen and from what counts ('' when nothing was)
     """
-    modes = (config.get("quality") or {}).get("drs_modes")
-    if not modes or not any(isinstance(m, (list, tuple)) for m in modes):
-        return modes, ""
-    groups = [[str(m).strip() for m in (group if isinstance(group, (list,
-                                                                  tuple))
-                                        else [group])] for group in modes]
+    modes = (config.get('quality') or {}).get('drs_modes')
+    if not modes or not any(isinstance(mode, (list, tuple))
+                             for mode in modes):
+        return modes, ''
+    groups = [[str(mode).strip() for mode in (group if isinstance(
+        group, (list, tuple)) else [group])] for group in modes]
     from collections import Counter
     seen = Counter(file_drs_mode(config, path, inst) for path in files)
-    counts = [sum(seen[m] for m in group) for group in groups]
+    counts = [sum(seen[mode] for mode in group) for group in groups]
     best = int(np.argmax(counts))
-    found = ", ".join("%d %s" % (n, m or "(no mode)")
-                      for m, n in seen.most_common())
+    found = ', '.join('{0:d} {1}'.format(count, mode or '(no mode)')
+                      for mode, count in seen.most_common())
     others = sum(seen.values()) - counts[best]
-    message = ("instrument modes: %s; kept %s (%d files)%s" % (
-        found, " and ".join(groups[best]), counts[best],
-        ", the other %d set aside: each fibre has its own resolution and"
-        " velocity zero point" % others if others else ""))
+    others_text = (
+        ', the other {0:d} set aside: each fibre has its own resolution'
+        ' and velocity zero point'.format(others) if others else '')
+    message = 'instrument modes: {0}; kept {1} ({2:d} files){3}'.format(
+        found, ' and '.join(groups[best]), counts[best], others_text)
     return groups[best], message
 
 
-def settle_drs_modes(config, files, inst=None):
+def settle_drs_modes(config: Dict, files: List[str],
+                     inst: Optional[Any] = None) -> Dict:
     """quality.drs_modes given as groups: replaced in `config` by the group
     choose_drs_modes picks, and said. Called before the configuration's
     cache key is taken, so that the cube and every stage after it read the
@@ -452,19 +470,20 @@ def settle_drs_modes(config, files, inst=None):
     modes, message = choose_drs_modes(config, files, inst)
     if message:
         from .logger import log
-        config["quality"]["drs_modes"] = modes
-        log(message, "value")
+        config['quality']['drs_modes'] = modes
+        log(message, 'value')
     return config
 
 
-def flux_extension(path, flux):
+def flux_extension(path: str, flux: np.ndarray) -> Optional[Any]:
     """The name (or the number) of the extension this flux comes from.
 
     RETURN THE CORRECTED SPECTRUM IN THE ORIGINAL FORMAT. The corrected file
     is a copy of the original whose flux is replaced; that still requires
     knowing which extension to replace, and it does not have the same name
-    everywhere (FluxAB, SCIDATA...). LBL does not name it: its default class calls fits.getdata(file) with no extension,
-    which returns the FIRST one that holds data.
+    everywhere (FluxAB, SCIDATA...). LBL does not name it: its default
+    class calls fits.getdata(file) with no extension, which returns the
+    FIRST one that holds data.
 
     So this name is not guessed, it is FOUND AGAIN: the extension whose data
     have the shape of the flux read, the first one from the start, exactly as
@@ -478,7 +497,7 @@ def flux_extension(path, flux):
     try:
         with fits.open(path, memmap=True) as hdulist:
             for index, hdu in enumerate(hdulist):
-                data = getattr(hdu, "data", None)
+                data = getattr(hdu, 'data', None)
                 if data is None:
                     continue
                 if np.atleast_2d(data).shape == shape:
@@ -488,7 +507,8 @@ def flux_extension(path, flux):
     return None
 
 
-def flux_place(inst, path, flux):
+def flux_place(inst: Any, path: str,
+               flux: np.ndarray) -> Optional[Tuple[Any, Optional[str]]]:
     """Where the flux LBL's class reads from this file is held in it:
     (extension, column), column None for an image. None when it cannot be
     found, in which case the caller refuses to write rather than write in
@@ -524,7 +544,8 @@ def flux_place(inst, path, flux):
     return extension, column
 
 
-def scale_flux(hdulist, place, factor):
+def scale_flux(hdulist: Any, place: Tuple[Any, Optional[str]],
+               factor: np.ndarray) -> None:
     """Multiply the flux of an open copy of a spectrum by `factor`, where
     flux_place says it is, in place.
 
@@ -547,7 +568,8 @@ def scale_flux(hdulist, place, factor):
     hdu.data[column][:] = values.reshape(factor.shape) * factor
 
 
-def put_flux(hdulist, place, values):
+def put_flux(hdulist: Any, place: Tuple[Any, Optional[str]],
+             values: np.ndarray) -> None:
     """Put `values` where the flux of an open copy of a spectrum is
     (flux_place), in place: a REPLACEMENT, for another quantity on the
     flux's pixels (PCA2D's residual, lbl.pca2d.reconstruct.residual_file),
@@ -565,7 +587,8 @@ def put_flux(hdulist, place, values):
 _NO_BLAZE = set()
 
 
-def _blaze(inst, path, flux, header, model_dir):
+def _blaze(inst: Any, path: str, flux: np.ndarray, header: Any,
+          model_dir: Optional[str]) -> np.ndarray:
     """The blaze of a spectrum, as LBL reads it: corrected spectra need none,
     the others the file their header names, in DATA_DIR/calib where LBL
     keeps it (models/ as well, where an older campaign put it), else the
@@ -574,15 +597,15 @@ def _blaze(inst, path, flux, header, model_dir):
     plainly, since LBL's own reader would log a red error for a file that is
     simply not there: PCA2D high-passes every spectrum, which takes the
     blaze's shape out; only the weights do without it."""
-    if inst.params.get("BLAZE_CORRECTED"):
+    if inst.params.get('BLAZE_CORRECTED'):
         return np.ones_like(flux)
     folders = []
     if model_dir:
         folders.append(os.path.join(os.path.dirname(os.path.abspath(
-            model_dir)), "calib"))
+            model_dir)), 'calib'))
         folders.append(model_dir)
     try:
-        keyword = inst.params["KW_BLAZE_FILE"]
+        keyword = inst.params['KW_BLAZE_FILE']
     except Exception:                                           # noqa: BLE001
         keyword = None
     name = None
@@ -594,7 +617,7 @@ def _blaze(inst, path, flux, header, model_dir):
         #   per file
         try:
             blaze, _ = inst.load_blaze_from_science(
-                path, flux, header, calib_directory=(folders or [""])[0],
+                path, flux, header, calib_directory=(folders or [''])[0],
                 normalize=True)
             blaze = np.atleast_2d(np.asarray(blaze, dtype=float))
             if blaze.shape == np.shape(flux):
@@ -619,9 +642,9 @@ def _blaze(inst, path, flux, header, model_dir):
     # the default blaze of the setup (models/default-blaze), which LBL's own
     #   reader takes when the night's is not in calib/; DATA_DIR is the
     #   models folder's parent for a class made outside a campaign
-    if model_dir and not inst.params.get("DATA_DIR"):
+    if model_dir and not inst.params.get('DATA_DIR'):
         try:
-            inst.params.set("DATA_DIR",
+            inst.params.set('DATA_DIR',
                             os.path.dirname(os.path.abspath(model_dir)))
         except Exception:                                       # noqa: BLE001
             pass
@@ -638,21 +661,26 @@ def _blaze(inst, path, flux, header, model_dir):
             return np.atleast_2d(np.asarray(blaze, dtype=float))
         except Exception:                                       # noqa: BLE001
             pass
-    instrument = str(inst.params.get("INSTRUMENT"))
+    instrument = str(inst.params.get('INSTRUMENT'))
     if instrument not in _NO_BLAZE:
         _NO_BLAZE.add(instrument)
         from .logger import log
-        log("no blaze file for %s (%s, looked for in calib/, models/ and"
-            " models/default-blaze/): the"
-            " blaze is taken as 1. That is fine for PCA2D: its high pass takes"
-            " the blaze's shape out of every spectrum, and only the weights do"
-            " without it" % (instrument, os.path.basename(str(name))
-                             if name else "none named"), "info")
+        msg = (
+            'no blaze file for {0} ({1}, looked for in calib/, models/'
+            ' and models/default-blaze/): the'
+            ' blaze is taken as 1. That is fine for PCA2D: its high pass'
+            " takes the blaze's shape out of every spectrum, and only"
+            ' the weights do without it')
+        margs = [
+            instrument,
+            os.path.basename(str(name)) if name else 'none named']
+        log(msg.format(*margs), 'info')
     return np.ones_like(flux)
 
 
-def read(path, instrument_name, data_source, config_file=None,
-         model_dir=None, inst=None, to_observer=False):
+def read(path: str, instrument_name: str, data_source: str,
+         config_file: Optional[str] = None, model_dir: Optional[str] = None,
+         inst: Optional[Any] = None, to_observer: bool = False) -> Dict:
     """A spectrum, in the form pca2d expects, whatever the instrument.
 
     Same dict as tfits.read_tfits: flux, wave, blaze, recon, sky, snr, meta.
@@ -670,7 +698,7 @@ def read(path, instrument_name, data_source, config_file=None,
         inst.get_wave_solution(path, flux, header), dtype=float))
     blaze = _blaze(inst, path, flux, header, model_dir)
 
-    def key(name, default=None):
+    def key(name: str, default: Any = None) -> Any:
         """A keyword by its LBL name, which each class translates for its
         instrument (KW_BERV, KW_AIRMASS...).
 
@@ -692,14 +720,14 @@ def read(path, instrument_name, data_source, config_file=None,
                 return value
         return default
 
-    def plain(name, default=None):
+    def plain(name: str, default: Any = None) -> Any:
         """A keyword by its FITS name, without going through LBL's table."""
         try:
             return header[name]
         except Exception:                                       # noqa: BLE001
             return default
 
-    def number(*candidates):
+    def number(*candidates: Any) -> float:
         """The first of the candidates that is a finite, non-sentinel number.
 
         An instrument that did not measure something often writes it as an
@@ -715,19 +743,19 @@ def read(path, instrument_name, data_source, config_file=None,
                 continue
             if not np.isfinite(out):
                 continue
-            if any(abs(out - s) < 1e-6 for s in SENTINELS):
+            if any(abs(out - sentinel) < 1e-6 for sentinel in SENTINELS):
                 continue
             return out
         return np.nan
 
-    airmass = key("KW_AIRMASS", 1.0)
+    airmass = key('KW_AIRMASS', 1.0)
     # TIME AND EXPOSURE DO NOT COME FROM LBL'S TABLE FIRST. A class can point
     # KW_MJDATE and KW_EXPTIME at the same keyword (a BJD), because LBL only
     # needs a time axis and does not use the exposure time. pca2d uses them
     # differently: mjdate is a MODIFIED date and exptime weights. The FITS
     # keywords (MJD-OBS, EXPTIME) are therefore read first and LBL's table is
     # only a last resort.
-    mjd = number(plain("MJD-OBS"), key("KW_MJDATE"))
+    mjd = number(plain('MJD-OBS'), key('KW_MJDATE'))
     # a header that gives only a BJD: it is brought back to an MJD rather
     # than letting 2.45 million days pass for a modified date
     if np.isfinite(mjd) and mjd > 2.4e6:
@@ -737,7 +765,7 @@ def read(path, instrument_name, data_source, config_file=None,
     # spectrum comes from: an incomplete dict does not cause a degraded read
     # but a KeyError in the middle of a campaign. What the header does not
     # carry is NaN, which is the honest answer, and never an invented value.
-    bjd = number(key("KW_BJD"), key("KW_MJDATE"))
+    bjd = number(key('KW_BJD'), key('KW_MJDATE'))
     if np.isfinite(bjd) and bjd < 1.0e6:
         # a header that gives only an MJD: the BJD is that plus 2400000.5,
         # and the barycentric difference (at most 8 minutes) is not
@@ -748,8 +776,9 @@ def read(path, instrument_name, data_source, config_file=None,
     # THE RULE IS LBL'S, AND IT IS UNIFORM. Each LBL class answers a single
     # question with its get_berv: "what is left to apply to reach the star
     # frame". For a grid in the observer frame the answer is the header's
-    # BERV; for an already barycentric grid it is zero. LBL does not treat these two cases differently
-    # afterwards: it calls get_berv once (science/general.py, "instrument
+    # BERV; for an already barycentric grid it is zero. LBL does not
+    # treat these two cases differently afterwards: it calls get_berv
+    # once (science/general.py, "instrument
     # specific berv --> use instrument method") and everything else is
     # common.
     #
@@ -773,13 +802,13 @@ def read(path, instrument_name, data_source, config_file=None,
     #   frame and the green line of the river plots; never read here from
     #   the header through a keyword list of our own
     obs_berv = observer_berv(inst, header)
-    berv = berv_of(inst, header, number(key("KW_BERV")))
+    berv = berv_of(inst, header, number(key('KW_BERV')))
     if to_observer:
         if not np.isfinite(obs_berv):
-            raise ValueError(
-                "%s: input.to_observer asks to undo the barycentric"
-                " correction, but LBL's profile gives no BERV"
-                % os.path.basename(path))
+            emsg = ('{0}: input.to_observer asks to undo the barycentric'
+                    " correction, but LBL's profile gives no BERV")
+            eargs = [os.path.basename(path)]
+            raise LblPCA2DException(emsg.format(*eargs))
         if berv not in (0.0,):
             # the file is already in the observer frame: there is nothing
             # to undo, and redoing it would shift everything
@@ -791,29 +820,29 @@ def read(path, instrument_name, data_source, config_file=None,
     # the start and end of the exposure, by the class's keywords (KW_AIRMASS,
     # KW_AIRMASS_END): an instrument that reports one value gives it for both
     air_start = number(airmass)
-    air_end = number(key("KW_AIRMASS_END"), airmass)
+    air_end = number(key('KW_AIRMASS_END'), airmass)
     meta = {
-        "filename": os.path.basename(path),
-        "bjd": float(bjd),
-        "mjdmid": float(mjd),
-        "mjdate": float(mjd),
-        "berv": berv,
-        "berv_obs": obs_berv,
-        "bervmax": float(number(key("KW_BERVMAX"))),
-        "exptime": float(number(plain("EXPTIME"), key("KW_EXPTIME"))),
-        "airmass_start": float(air_start),
-        "airmass_end": float(air_end),
-        "airmass": float(airmass if airmass is not None else np.nan),
-        "seeing": float(number(key("KW_SEEING"))),
-        "humidity": float(number(key("KW_HUMIDITY"))),
-        "sun_elevation": float(number(key("KW_SUN_ELEVATION"))),
-        "drs_mode": str(key("KW_DRS_MODE", "") or "").strip(),
-        "dprtype": str(key("KW_DPRTYPE", "") or "").strip(),
-        "object": str(key("KW_OBJNAME", "") or "").strip(),
-        "instrument": str(instrument_name),
-        "data_source": str(data_source),
+        'filename': os.path.basename(path),
+        'bjd': float(bjd),
+        'mjdmid': float(mjd),
+        'mjdate': float(mjd),
+        'berv': berv,
+        'berv_obs': obs_berv,
+        'bervmax': float(number(key('KW_BERVMAX'))),
+        'exptime': float(number(plain('EXPTIME'), key('KW_EXPTIME'))),
+        'airmass_start': float(air_start),
+        'airmass_end': float(air_end),
+        'airmass': float(airmass if airmass is not None else np.nan),
+        'seeing': float(number(key('KW_SEEING'))),
+        'humidity': float(number(key('KW_HUMIDITY'))),
+        'sun_elevation': float(number(key('KW_SUN_ELEVATION'))),
+        'drs_mode': str(key('KW_DRS_MODE', '') or '').strip(),
+        'dprtype': str(key('KW_DPRTYPE', '') or '').strip(),
+        'object': str(key('KW_OBJNAME', '') or '').strip(),
+        'instrument': str(instrument_name),
+        'data_source': str(data_source),
     }
-    meta["drsobjn"] = meta["object"]
+    meta['drsobjn'] = meta['object']
     # THE TRANSMISSION IS NEVER None. order_quality and _order_sigma index it
     # as an array: a None would make them crash, and making it optional
     # everywhere downstream would mean scattering `if`s for a situation that
@@ -821,9 +850,9 @@ def read(path, instrument_name, data_source, config_file=None,
     # that is "no known absorption here": the cuts that depend on it then
     # remove nothing, instead of removing anything at all. A campaign's
     # report says which of the two.
-    recon = (tapas_transmission(inst, wave, model_dir, meta["airmass"])
+    recon = (tapas_transmission(inst, wave, model_dir, meta['airmass'])
              if model_dir else None)
-    meta["telluric_model"] = "tapas" if recon is not None else "none"
+    meta['telluric_model'] = 'tapas' if recon is not None else 'none'
     if recon is None:
         recon = np.ones_like(flux)
     # WHERE THE FLUX IS IN THE FILE IS NOT METADATA. It used to be carried
@@ -843,7 +872,7 @@ def read(path, instrument_name, data_source, config_file=None,
 SENTINELS = (-9999.0, -9999.9, -999.0, -1.0)
 
 
-def reads_natively(config):
+def reads_natively(config: Dict) -> bool:
     """Should these spectra be read with tfits, or go through LBL?
 
     An APERO t.fits is read by tfits (input.format 'tfits', from the
@@ -852,15 +881,16 @@ def reads_natively(config):
     header) and that reader makes use of them. Everything else goes through
     LBL. `input.reader` decides when one or the other is to be forced.
     """
-    asked = str((config.get("input") or {}).get("reader") or "auto").lower()
-    if asked in ("tfits", "native"):
+    asked = str((config.get('input') or {}).get('reader') or 'auto').lower()
+    if asked in ('tfits', 'native'):
         return True
-    if asked in ("lbl", "bridge"):
+    if asked in ('lbl', 'bridge'):
         return False
-    return str((config.get("input") or {}).get("format") or "") == "tfits"
+    return str((config.get('input') or {}).get('format') or '') == 'tfits'
 
 
-def star_frame(payload, config, path=None):
+def star_frame(payload: Dict, config: Optional[Dict],
+               path: Optional[str] = None) -> Dict:
     """The star's frame of one exposure: its BERV composed with the star's
     velocity at that exposure, from a free fit of the velocities when there
     is one (registration.velocities, by file name: LBL's template), else the
@@ -876,30 +906,30 @@ def star_frame(payload, config, path=None):
     orbits nothing changes. Applied once: a payload that has berv_bary is
     left as it is.
     """
-    registration = (config or {}).get("registration") or {}
-    orbits = registration.get("orbits") or []
-    velocities = registration.get("velocities") or {}
-    meta = payload.get("meta")
-    if (not orbits and not velocities) or meta is None or "berv_bary" in meta:
+    registration = (config or {}).get('registration') or {}
+    orbits = registration.get('orbits') or []
+    velocities = registration.get('velocities') or {}
+    meta = payload.get('meta')
+    if (not orbits and not velocities) or meta is None or 'berv_bary' in meta:
         return payload
     from .grids import C_KMS
-    berv = float(meta.get("berv", np.nan))
-    name = os.path.basename(str(path or meta.get("filename") or ""))
+    berv = float(meta.get('berv', np.nan))
+    name = os.path.basename(str(path or meta.get('filename') or ''))
     if name in velocities:
         vstar = float(velocities[name])
     elif orbits:
         from lbl.science import planets
-        bjd = float(meta.get("bjd", np.nan))
+        bjd = float(meta.get('bjd', np.nan))
         vstar = float(planets.star_velocity([bjd], orbits)[0]) / 1000.0
     else:
         return payload
-    meta["berv_bary"] = berv
-    meta["vstar"] = vstar
-    meta["berv"] = (berv - vstar) / (1.0 - berv * vstar / C_KMS ** 2)
+    meta['berv_bary'] = berv
+    meta['vstar'] = vstar
+    meta['berv'] = (berv - vstar) / (1.0 - berv * vstar / C_KMS ** 2)
     return payload
 
 
-def read_any(path, config, inst=None):
+def read_any(path: str, config: Dict, inst: Optional[Any] = None) -> Dict:
     """A spectrum, by the reader the configuration names, in the star frame
     the configuration names (star_frame).
 
@@ -910,35 +940,36 @@ def read_any(path, config, inst=None):
     return star_frame(_read_any(path, config, inst), config, path)
 
 
-def _read_any(path, config, inst=None):
+def _read_any(path: str, config: Dict, inst: Optional[Any] = None) -> Dict:
     """read_any, without the star's frame"""
     if reads_natively(config):
         from lbl.science.injection import InjectionError
         from . import tfits as sptf
-        inp = config.get("input") or {}
-        payload = sptf.read_tfits(path, inp.get("extensions"),
-                                  inp.get("header_keys"))
+        inp = config.get('input') or {}
+        payload = sptf.read_tfits(path, inp.get('extensions'),
+                                  inp.get('header_keys'))
         # the BERV from LBL's instrument profile, as its recipes take it,
         #   rather than as tfits reads the header (the same BERV keyword for
         #   APERO, but one extraction for every reader); tfits' own when the
         #   profile cannot be had (a configuration without its lbl block)
-        meta = payload["meta"]
+        meta = payload['meta']
         try:
             prof = as_science(profile_of(config, inst), path)
             header = profile_header(prof, path)
-            applied = berv_of(prof, header, meta.get("berv"))
+            applied = berv_of(prof, header, meta.get('berv'))
             if np.isfinite(applied):
-                meta["berv"] = applied
-            meta["berv_obs"] = observer_berv(prof, header)
+                meta['berv'] = applied
+            meta['berv_obs'] = observer_berv(prof, header)
         except InjectionError:
             raise
         except Exception:                                      # noqa: BLE001
-            meta.setdefault("berv_obs", meta.get("berv", np.nan))
+            meta.setdefault('berv_obs', meta.get('berv', np.nan))
         return payload
-    block = config.get("lbl") or {}
-    name = block.get("instrument") or (config.get("input") or {}).get("instrument")
-    source = block.get("data_source")
-    models = (config.get("output") or {}).get("model_directory")
-    observer = bool((config.get("input") or {}).get("to_observer"))
+    block = config.get('lbl') or {}
+    name = (block.get('instrument')
+           or (config.get('input') or {}).get('instrument'))
+    source = block.get('data_source')
+    models = (config.get('output') or {}).get('model_directory')
+    observer = bool((config.get('input') or {}).get('to_observer'))
     return read(path, name, source, model_dir=models, inst=inst,
                 to_observer=observer)

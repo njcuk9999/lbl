@@ -1,4 +1,5 @@
-"""The star's spectra smoothed to the instrument's resolution, as LBL smooths its templates.
+"""The star's spectra smoothed to the instrument's resolution, as LBL
+smooths its templates.
 
 A star seen through a spectrograph carries nothing finer than one resolution
 element, c/R: whatever a star-frame vector holds at higher frequency is noise
@@ -17,7 +18,8 @@ from astropy import constants
 C_KMS = constants.c.to("km/s").value
 
 
-def fwhm_samples(resolution, dv, fraction=1.0):
+def fwhm_samples(resolution: float, dv: float, fraction: float = 1.0
+                 ) -> int:
     """`fraction` of a resolution element, c/R, in samples of dv km/s: LBL's
     rule, rounded and made odd, never under 3. At 0.5 km/s, one element is
     9 samples at R = 70 000 and 7 at R = 80 000.
@@ -27,18 +29,20 @@ def fwhm_samples(resolution, dv, fraction=1.0):
     return n if n % 2 else n + 1
 
 
-def noise_factor(fwhm, polyorder=3):
-    """sum h^2 of the filter's taps: what smooth() does to the variance of white
-    noise, away from any gap. A vector smoothed by it has its noise variance
-    multiplied by this."""
+def noise_factor(fwhm: float, polyorder: int = 3) -> float:
+    """sum h^2 of the filter's taps: what smooth() does to the variance of
+    white noise, away from any gap. A vector smoothed by it has its noise
+    variance multiplied by this."""
     n = int(12 * fwhm) + 1
     impulse = np.full(n, 1e-9)
     impulse[n // 2] += 1.0
-    taps = smooth(impulse, fwhm, polyorder) - smooth(np.full(n, 1e-9), fwhm, polyorder)
+    taps = (smooth(impulse, fwhm, polyorder)
+           - smooth(np.full(n, 1e-9), fwhm, polyorder))
     return float(np.sum(taps ** 2))
 
 
-def smooth(vec, fwhm, polyorder=3, deriv=0):
+def smooth(vec: np.ndarray, fwhm: float, polyorder: int = 3,
+          deriv: int = 0) -> np.ndarray:
     """LBL's gaussian_weighted_savgol on one vector, value or derivative.
 
     `deriv=1` returns d(vec)/d(sample), which on a log-uniform grid is the
@@ -55,11 +59,12 @@ def smooth(vec, fwhm, polyorder=3, deriv=0):
     is more than half empty is dropped, which is LBL's rule.
 
     Written as moments rather than as LBL's loop over samples: the weighted
-    normal equations of every window are correlations of the support and of the
-    data with the kernel times powers of the offset, so the whole vector costs a
-    handful of convolutions and one batch of small solves. Where nothing is
-    missing that is the fixed Savitzky-Golay kernel; beside a gap it is LBL's
-    refit with the missing samples' weights set to zero.
+    normal equations of every window are correlations of the support and
+    of the data with the kernel times powers of the offset, so the whole
+    vector costs a handful of convolutions and one batch of small solves.
+    Where nothing is missing that is the fixed Savitzky-Golay kernel;
+    beside a gap it is LBL's refit with the missing samples' weights set
+    to zero.
     """
     y = np.asarray(vec, dtype=float)
     ok = np.isfinite(y) & (y != 0.0)
@@ -69,9 +74,9 @@ def smooth(vec, fwhm, polyorder=3, deriv=0):
     sigma = float(fwhm) / (2.0 * np.sqrt(2.0 * np.log(2.0)))
     k = np.arange(-half, half + 1, dtype=float)
     g = np.exp(-0.5 * (k / sigma) ** 2)
-    u = k / half                      # offsets scaled to [-1, 1], for conditioning
+    u = k / half                # offsets scaled to [-1, 1], for conditioning
 
-    def corr(x, h):                   # sum_k h_k x_{i+k}
+    def corr(x: np.ndarray, h: np.ndarray) -> np.ndarray:  # sum_k h_k x_{i+k}
         return np.convolve(x, h[::-1], mode="same")
 
     m = ok.astype(float)
@@ -102,13 +107,15 @@ def smooth(vec, fwhm, polyorder=3, deriv=0):
     return out
 
 
-def smooth_rows(basis, fwhm, polyorder=3):
+def smooth_rows(basis: np.ndarray, fwhm: float, polyorder: int = 3
+                ) -> np.ndarray:
     """Each row smoothed, then made orthonormal again, as mstep leaves them."""
-    out = np.array([smooth(row, fwhm, polyorder) for row in np.atleast_2d(basis)])
-    for i in range(out.shape[0]):
-        for j in range(i):
-            out[i] -= np.dot(out[i], out[j]) * out[j]
-        norm = np.linalg.norm(out[i])
+    out = np.array([smooth(row, fwhm, polyorder)
+                    for row in np.atleast_2d(basis)])
+    for row in range(out.shape[0]):
+        for earlier in range(row):
+            out[row] -= np.dot(out[row], out[earlier]) * out[earlier]
+        norm = np.linalg.norm(out[row])
         if norm > 0:
-            out[i] /= norm
+            out[row] /= norm
     return out

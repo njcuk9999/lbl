@@ -24,6 +24,7 @@ from lbl.core import base_classes
 from lbl.core import io
 from lbl.core import math as mp
 from lbl.instruments import default
+from lbl.instruments import eso
 
 # =============================================================================
 # Define variables
@@ -104,8 +105,8 @@ class NIRPS(Instrument):
         # approximate mean resolution in lambda/dlambda
         self.param_set('APPROX_RESOLUTION', 80000, source=func_name)
         # PCA2D reads the t.fits itself: they carry the telluric transmission
-        #    (Recon) and the sky emission that was subtracted (SKYCORR_SCI), which
-        #    this class does not return. The science fibre is A
+        #    (Recon) and the sky emission that was subtracted (SKYCORR_SCI),
+        #    which this class does not return. The science fibre is A
         self.param_set('PCA2D_INPUT_FORMAT', 'tfits', source=func_name)
         self.param_set('PCA2D_TFITS_EXTENSIONS', source=func_name,
                        value=dict(flux='FluxA', wave='WaveA',
@@ -154,8 +155,9 @@ class NIRPS(Instrument):
         # define the name of the sample wave grid file (saved to the calib dir)
         self.param_set('SAMPLE_WAVE_GRID_FILE', self.default_sample_wave_name,
                        source=func_name)
-        # define the FP reference string that defines that an FP observation was
-        #    a reference (calibration) file - should be a list of strings
+        # define the FP reference string that defines that an FP
+        #    observation was a reference (calibration) file - should be a
+        #    list of strings
         self.param_set('FP_REF_LIST', ['FP_FP'], source=func_name)
         # define the FP standard string that defines that an FP observation
         #    was NOT a reference file - should be a list of strings
@@ -598,7 +600,7 @@ class NIRPS(Instrument):
             wavecoeffs = sci_hdr.get_hkey_2d(key=kw_wavecoeffs,
                                              dim1=waveordn, dim2=wavedegn + 1,
                                              filename=science_filename)
-            # ---------------------------------------------------------------------
+            # -----------------------------------------------------------
             # convert to wave map
             wavemap = np.zeros([waveordn, nbx])
             for order_num in range(waveordn):
@@ -608,8 +610,8 @@ class NIRPS(Instrument):
                     wavemap[order_num] = mp.val_cheby(wavecoeffs[order_num],
                                                       xpix, domain=[0, nbx])
                 else:
-                    wavemap[order_num] = np.polyval(wavecoeffs[order_num][::-1],
-                                                    xpix)
+                    wavemap[order_num] = np.polyval(
+                        wavecoeffs[order_num][::-1], xpix)
         # ---------------------------------------------------------------------
         # fall back method requires a wave solution file in the calib
         else:
@@ -1125,7 +1127,8 @@ class NIRPS(Instrument):
             else:
                 suffix = params['BLAZE_FILE']
                 blaze_keys = None
-            blaze_files += io.find_files(files, suffix=suffix, hkeys=blaze_keys)
+            blaze_files += io.find_files(files, suffix=suffix,
+                                         hkeys=blaze_keys)
         # print number found
         log.general('\tFound {0} Blaze files'.format(len(blaze_files)))
         # --------------------------------------------------------------------
@@ -1818,7 +1821,7 @@ class NIRPS_HE_CADC(NIRPS_HE):
 # Define NIRPS ESO class - inherit from spirou
 # =============================================================================
 # noinspection PyPep8Naming
-class NIRPS_HA_ESO(NIRPS_HA):
+class NIRPS_HA_ESO(eso.ESOInstrument, NIRPS_HA):
     def __init__(self, params: base_classes.ParamDict,
                  args: base_classes.ParamDict, name: str = None):
         # get the name
@@ -1862,8 +1865,9 @@ class NIRPS_HA_ESO(NIRPS_HA):
         # define the name of the sample wave grid file (saved to the calib dir)
         self.param_set('SAMPLE_WAVE_GRID_FILE', self.default_sample_wave_name,
                        source=func_name)
-        # define the FP reference string that defines that an FP observation was
-        #    a reference (calibration) file - should be a list of strings
+        # define the FP reference string that defines that an FP
+        #    observation was a reference (calibration) file - should be a
+        #    list of strings
         self.param_set('FP_REF_LIST', ['FP_FP'], source=func_name)
         # define the FP standard string that defines that an FP observation
         #    was NOT a reference file - should be a list of strings
@@ -1979,7 +1983,9 @@ class NIRPS_HA_ESO(NIRPS_HA):
         :return: np.ndarray, the wave map. Shape = (num orders x num pixels)
         """
         # load wave map
-        wavemap = io.load_fits(science_filename, kind='wavemap', extnum=4)
+        wavemap, head = io.load_fits(science_filename, kind='wavemap',
+                                     extnum=4, primary_header=True)
+        wavemap = self.zeros_as_nan(wavemap, head)
         # ---------------------------------------------------------------------
         # Espresso wave solution is in Angstrom - convert to nm for consistency
         wavemap = wavemap / 10.0
@@ -2149,7 +2155,9 @@ class NIRPS_HA_ESO(NIRPS_HA):
             return None
         # if we have a file defined use it
         if filename is not None:
-            blaze = io.load_fits(filename, kind='blaze fits file')
+            blaze, head = io.load_fits(filename, kind='blaze fits file',
+                                       primary_header=True)
+            blaze = self.zeros_as_nan(blaze, head)
             # load wave (we have to modify the blaze)
             sci_wave = self.get_wave_solution(science_file)
             # the blaze is not expressed as a flux density but the science
@@ -2208,7 +2216,9 @@ class NIRPS_HA_ESO(NIRPS_HA):
         #   default blaze of the setup (Instrument.blaze_path)
         abspath = self.blaze_path(calib_directory, blaze_file)
         # read blaze file (data and header)
-        blaze = io.load_fits(abspath, kind='blaze fits file')
+        blaze, head = io.load_fits(abspath, kind='blaze fits file',
+                                   primary_header=True)
+        blaze = self.zeros_as_nan(blaze, head)
         # load wave (we have to modify the blaze)
         sci_wave = self.get_wave_solution(science_file)
         # the blaze is not expressed as a flux density but the science
@@ -2315,7 +2325,7 @@ class NIRPS_HA_ESO(NIRPS_HA):
 
 
 # noinspection PyPep8Naming
-class NIRPS_HE_ESO(NIRPS_HE):
+class NIRPS_HE_ESO(eso.ESOInstrument, NIRPS_HE):
     def __init__(self, params: base_classes.ParamDict,
                  args: base_classes.ParamDict, name: str = None):
         # get the name
@@ -2359,8 +2369,9 @@ class NIRPS_HE_ESO(NIRPS_HE):
         # define the name of the sample wave grid file (saved to the calib dir)
         self.param_set('SAMPLE_WAVE_GRID_FILE', self.default_sample_wave_name, 
                        source=func_name)
-        # define the FP reference string that defines that an FP observation was
-        #    a reference (calibration) file - should be a list of strings
+        # define the FP reference string that defines that an FP
+        #    observation was a reference (calibration) file - should be a
+        #    list of strings
         self.param_set('FP_REF_LIST', ['FP_FP'], source=func_name)
         # define the FP standard string that defines that an FP observation
         #    was NOT a reference file - should be a list of strings
@@ -2469,7 +2480,9 @@ class NIRPS_HE_ESO(NIRPS_HE):
         :return: np.ndarray, the wave map. Shape = (num orders x num pixels)
         """
         # load wave map
-        wavemap = io.load_fits(science_filename, kind='wavemap', extnum=4)
+        wavemap, head = io.load_fits(science_filename, kind='wavemap',
+                                     extnum=4, primary_header=True)
+        wavemap = self.zeros_as_nan(wavemap, head)
         # ---------------------------------------------------------------------
         # Espresso wave solution is in Angstrom - convert to nm for consistency
         wavemap = wavemap / 10.0
@@ -2639,7 +2652,9 @@ class NIRPS_HE_ESO(NIRPS_HE):
             return None
         # if we have a file defined use it
         if filename is not None:
-            blaze = io.load_fits(filename, kind='blaze fits file')
+            blaze, head = io.load_fits(filename, kind='blaze fits file',
+                                       primary_header=True)
+            blaze = self.zeros_as_nan(blaze, head)
             # load wave (we have to modify the blaze)
             sci_wave = self.get_wave_solution(science_file)
             # the blaze is not expressed as a flux density but the science
@@ -2700,7 +2715,9 @@ class NIRPS_HE_ESO(NIRPS_HE):
         #   default blaze of the setup (Instrument.blaze_path)
         abspath = self.blaze_path(calib_directory, blaze_file)
         # read blaze file (data and header)
-        blaze = io.load_fits(abspath, kind='blaze fits file')
+        blaze, head = io.load_fits(abspath, kind='blaze fits file',
+                                   primary_header=True)
+        blaze = self.zeros_as_nan(blaze, head)
         # load wave (we have to modify the blaze)
         sci_wave = self.get_wave_solution(science_file)
         # the blaze is not expressed as a flux density but the science

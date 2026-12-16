@@ -21,7 +21,6 @@ from lbl.core import io
 from lbl.core import math as mp
 from lbl.instruments import select
 from lbl.resources import lbl_misc
-from lbl.science import apero
 from lbl.science import general
 
 # =============================================================================

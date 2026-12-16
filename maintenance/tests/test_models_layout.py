@@ -13,9 +13,9 @@ import os
 import pytest
 from astropy.io import fits
 
-from lbl.core import io, vetted
+from lbl.core import base_classes, io, vetted
 from lbl.pca2d import basis
-from lbl.recipes.lbl_wrap import _template_of
+from lbl.science.wrap_steps import template_of
 
 from test_pca2d_basis import _fake_run
 
@@ -57,7 +57,7 @@ def test_a_vetted_template_is_kept_in_models_not_with_the_templates(
     # and the wrap's report finds it there
     lbl_name = 'LBL_Template_VETTED_GJ411_spirou.fits'
     (tmp_path / 'models' / 'template_SPIROU_APERO' / lbl_name).write_text('')
-    assert _template_of(str(tmp_path), 'VETTED_GJ411', 'SPIROU') == str(
+    assert template_of(str(tmp_path), 'VETTED_GJ411', 'SPIROU') == str(
         tmp_path / 'models' / 'template_SPIROU_APERO' / lbl_name)
 
 
@@ -99,7 +99,7 @@ def test_a_basis_that_does_not_say_its_source_cannot_be_kept(tmp_path):
     components = tmp_path / 'pca2d' / 'components'
     components.mkdir(parents=True)
     fits.PrimaryHDU().writeto(components / 'PCA2D_Observer_x_spirou.fits')
-    with pytest.raises(ValueError, match='DATA_SOURCE'):
+    with pytest.raises(base_classes.LblPCA2DException, match='DATA_SOURCE'):
         basis.keep('x', str(tmp_path), 'SPIROU')
 
 

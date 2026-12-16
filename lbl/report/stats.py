@@ -6,8 +6,10 @@ else that wants them, and so that the table and the plots can never disagree.
 import datetime
 import os
 from statistics import NormalDist
+from typing import List, Optional, Tuple
 
 import numpy as np
+from astropy.table import Table
 
 from lbl.core.astro import night_number
 from lbl.report import series as S
@@ -18,13 +20,13 @@ from lbl.report import series as S
 MAD_TO_SIGMA = 1.0 / NormalDist().inv_cdf(0.75)
 
 
-def _now():
+def _now() -> str:
     """The moment the report was written, to the minute."""
     return datetime.datetime.now(datetime.timezone.utc).strftime(
         '%Y-%m-%d %H:%M')
 
 
-def robust_sigma(values):
+def robust_sigma(values: np.ndarray) -> float:
     """The robust scatter: the median absolute deviation times
     MAD_TO_SIGMA, the standard deviation for a gaussian.
 
@@ -41,7 +43,7 @@ def robust_sigma(values):
     return float(MAD_TO_SIGMA * np.median(np.abs(good - np.median(good))))
 
 
-def _span(values):
+def _span(values: np.ndarray) -> Optional[Tuple[float, float, float]]:
     values = np.asarray(values, dtype=float)
     good = values[np.isfinite(values)]
     if good.size == 0:
@@ -49,7 +51,8 @@ def _span(values):
     return float(np.min(good)), float(np.median(good)), float(np.max(good))
 
 
-def summarise(table, longitude):
+def summarise(table: Table, longitude: Optional[float]
+             ) -> List[Tuple[str, str, str]]:
     """Every number the summary table shows, as (label, value, unit) rows.
     The velocities are those with a finite time, value and error bar.
 
@@ -69,28 +72,29 @@ def summarise(table, longitude):
     rows = []
     try:
         from lbl.core import base
-        rows.append(('LBL version', '%s (%s)' % (base.__version__,
-                                                 base.__date__), ''))
+        rows.append(('LBL version',
+                     f'{base.__version__} ({base.__date__})', ''))
         rows.append(('LBL path', os.path.dirname(os.path.dirname(
             os.path.abspath(base.__file__))), ''))
     except Exception:                                         # noqa: BLE001
         pass
     rows.append(('Report written', _now(), 'UTC'))
-    rows += [('Epochs', '%d' % len(time), ''),
-            ('Time span', '%.1f' % (np.max(time) - np.min(time)), 'days')]
+    rows += [('Epochs', f'{len(time)}', ''),
+            ('Time span', f'{(np.max(time) - np.min(time)):.1f}', 'days')]
     if longitude is not None:
-        rows.append(('Nights', '%d' % len(np.unique(night_number(
-            time, longitude))), ''))
-    rows += [('Systemic velocity', '%.1f' % np.median(vrad), 'm/s'),
-            ('rms', '%.2f' % np.std(centred, ddof=1), 'm/s'),
-            ('Robust scatter (MAD)', '%.2f' % robust_sigma(centred), 'm/s'),
-            ('Median error bar', '%.2f' % np.median(svrad), 'm/s')]
+        rows.append(('Nights',
+                     f'{len(np.unique(night_number(time, longitude)))}',
+                     ''))
+    rows += [('Systemic velocity', f'{np.median(vrad):.1f}', 'm/s'),
+            ('rms', f'{np.std(centred, ddof=1):.2f}', 'm/s'),
+            ('Robust scatter (MAD)', f'{robust_sigma(centred):.2f}', 'm/s'),
+            ('Median error bar', f'{np.median(svrad):.2f}', 'm/s')]
 
     # the ratio that says whether the scatter is explained by the error bars
     median_err = np.median(svrad)
     if np.isfinite(median_err) and median_err > 0:
         rows.append(('Excess over the error bars',
-                     '%.2f' % (robust_sigma(centred) / median_err), ''))
+                     f'{(robust_sigma(centred) / median_err):.2f}', ''))
 
     # the nightly scatter, which drops anything that varies within a night
     if longitude is not None:
@@ -98,16 +102,16 @@ def summarise(table, longitude):
         binned = np.array([np.median(centred[nights == one])
                            for one in np.unique(nights)])
         if binned.size > 2:
-            rows.append(('Nightly rms', '%.2f' % np.std(binned, ddof=1),
+            rows.append(('Nightly rms', f'{np.std(binned, ddof=1):.2f}',
                          'm/s'))
 
     # how far the outliers reach, in units of the robust scatter
     scatter = robust_sigma(centred)
     if np.isfinite(scatter) and scatter > 0:
         reach = np.max(np.abs(centred)) / scatter
-        rows.append(('Largest excursion', '%.1f' % reach, 'MAD'))
+        rows.append(('Largest excursion', f'{reach:.1f}', 'MAD'))
         rows.append(('Beyond 5 MAD',
-                     '%d' % int(np.sum(np.abs(centred) > 5 * scatter)), ''))
+                     f'{int(np.sum(np.abs(centred) > 5 * scatter))}', ''))
 
     for name, label, unit in ((S.BERV, 'BERV span', 'km/s'),
                               (S.AIRMASS, 'Airmass', '')):
@@ -118,11 +122,11 @@ def summarise(table, longitude):
         if span is None:
             continue
         if name == S.BERV:
-            rows.append((label, '%.1f (%.1f to %.1f)'
-                         % (span[2] - span[0], span[0], span[2]), unit))
+            rows.append((label, f'{span[2] - span[0]:.1f} '
+                         f'({span[0]:.1f} to {span[2]:.1f})', unit))
         else:
-            rows.append((label, '%.2f to %.2f (median %.2f)'
-                         % (span[0], span[2], span[1]), unit))
+            rows.append((label, f'{span[0]:.2f} to {span[2]:.2f} '
+                         f'(median {span[1]:.2f})', unit))
 
     # the telluric exponents, only when the correction ran
     for name, label in ((S.WATER, 'Water exponent'),
@@ -133,6 +137,6 @@ def summarise(table, longitude):
         span = _span(values)
         if span is None:
             continue
-        rows.append((label, '%.3f to %.3f (median %.3f)'
-                     % (span[0], span[2], span[1]), ''))
+        rows.append((label, f'{span[0]:.3f} to {span[2]:.3f} '
+                     f'(median {span[1]:.3f})', ''))
     return rows

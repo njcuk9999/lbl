@@ -6,7 +6,7 @@ The power at each frequency is built from weighted sums over the points
 (_gls_sums), all frequencies at once as matrix products, then combined as
 in eq. 5 of the paper (_gls_power): numpy only.
 """
-from typing import Dict, Optional
+from typing import Dict, Optional, Tuple
 
 import numpy as np
 
@@ -33,7 +33,8 @@ def frequency_grid(time: np.ndarray, pmin: float = 1.1,
     return np.arange(fmin, fmax + 0.5 * step, step)
 
 
-def _trig(time: np.ndarray, freq: np.ndarray, tref: float = 0.0):
+def _trig(time: np.ndarray, freq: np.ndarray, tref: float = 0.0
+         ) -> Tuple[np.ndarray, np.ndarray]:
     """
     cos and sin of 2 pi f (t - tref), (n x G)
 
@@ -98,7 +99,8 @@ def gls(time: np.ndarray, value: np.ndarray, err: np.ndarray,
     :return: np.ndarray, the power (0 to 1)
     """
     time, value, err = (np.asarray(a, dtype=float) for a in (time, value, err))
-    good = np.isfinite(time) & np.isfinite(value) & np.isfinite(err) & (err > 0)
+    good = (np.isfinite(time) & np.isfinite(value) & np.isfinite(err)
+            & (err > 0))
     time, value, err = time[good], value[good], err[good]
     if time.size < 3:
         return np.zeros(np.size(freq))

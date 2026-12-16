@@ -20,7 +20,8 @@ import numpy as np
 import pytest
 from astropy.io import fits
 
-from lbl.core import base
+from lbl.core import base_classes
+from lbl.instruments.harps import Harps
 from lbl.pca2d import cube, readers
 from lbl.pca2d.config import instrument_layer
 
@@ -45,7 +46,7 @@ def _config():
 
 def test_harps_gives_its_two_fibres():
     assert instrument_layer("HARPS", "ORIG")["quality"]["drs_modes"] == [
-        list(modes) for modes in base.HARPS_MODES]
+        list(modes) for modes in Harps.MODES]
 
 
 def test_the_fibre_most_files_are_in(tmp_path):
@@ -77,13 +78,13 @@ def test_too_few_rows_for_the_fit_stop_and_say_why():
     config = dict(twoframe=dict(n_earth=7, n_star=0))
     reasons = Counter({"instrument mode 'EGGS+NIRPS' is not one of the 2"
                        " asked for (HARPS, HARPS+NIRPS)": 56})
-    with pytest.raises(RuntimeError) as caught:
+    with pytest.raises(base_classes.LblPCA2DException) as caught:
         cube._require_rows(config, 1, 1, 57, reasons)
     text = str(caught.value)
     assert "1 of the 57 exposures" in text and "56 instrument mode" in text
     assert "at least 8" in text
     # every exposure rejected: the same stop
-    with pytest.raises(RuntimeError, match="0 of the 3"):
+    with pytest.raises(base_classes.LblPCA2DException, match="0 of the 3"):
         cube._require_rows(config, 0, 0, 3, Counter({"x": 3}))
     # one row more than components: fitted
     cube._require_rows(config, 8, 8, 8, Counter())
@@ -94,7 +95,8 @@ def test_too_few_rows_for_the_fit_stop_and_say_why():
 def test_one_object_of_a_joint_fit_needs_one_row():
     config = dict(twoframe=dict(n_earth=7, n_star=0))
     cube._require_rows(config, 2, 2, 9, Counter({"x": 7}), own_fit=False)
-    with pytest.raises(RuntimeError, match="none of the 9 exposures"):
+    with pytest.raises(base_classes.LblPCA2DException,
+                       match="none of the 9 exposures"):
         cube._require_rows(config, 0, 0, 9, Counter({"x": 9}), own_fit=False)
 
 
@@ -111,7 +113,7 @@ def test_a_common_mask_left_empty_stops_the_correction():
     shared = np.ones((2, 1000), dtype=bool)
     for value in alive.values():
         shared &= value
-    with pytest.raises(RuntimeError) as caught:
+    with pytest.raises(base_classes.LblPCA2DException) as caught:
         reconstruct._enough_in_common(shared, set(alive), alive, 1.0)
     assert "f0" in str(caught.value) and "nothing is written" in str(
         caught.value)

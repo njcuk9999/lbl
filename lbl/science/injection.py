@@ -57,6 +57,7 @@ import yaml
 
 from lbl.core import base_classes
 from lbl.core import math as mp
+from lbl.resources import lbl_misc
 from lbl.science import planets
 
 # =============================================================================
@@ -104,8 +105,9 @@ def _number(value, key: str, index: int) -> float:
     try:
         out = float(value)
     except (TypeError, ValueError):
-        raise _error('{0} of signal {1} is {2!r}, not a number'.format(
-            key, index + 1, value))
+        emsg = '{0} of signal {1} is {2!r}, not a number'
+        eargs = [key, index + 1, value]
+        raise _error(emsg.format(*eargs))
     if not np.isfinite(out):
         raise _error('{0} of signal {1} is {2}'.format(key, index + 1, out))
     return out
@@ -118,8 +120,9 @@ def _flag(value, key: str, index: int) -> bool:
         return True
     if str(value).strip().lower() in ('false', 'no', 'off', '0', '', 'none'):
         return False
-    raise _error('{0} of signal {1} is {2!r}, not True or False'.format(
-        key, index + 1, value))
+    emsg = '{0} of signal {1} is {2!r}, not True or False'
+    eargs = [key, index + 1, value]
+    raise _error(emsg.format(*eargs))
 
 
 def signals(fake) -> List[Dict]:
@@ -140,10 +143,11 @@ def signals(fake) -> List[Dict]:
         lengths = {key: len(value) for key, value in lowered.items()
                    if isinstance(value, (list, tuple))}
         if len(set(lengths.values())) > 1:
-            raise _error('its lists have different lengths ({0}): one entry '
-                         'per signal in each'.format(', '.join(
-                            '{0}: {1}'.format(k, n)
-                            for k, n in sorted(lengths.items()))))
+            emsg = ('its lists have different lengths ({0}): one'
+                   ' entry per signal in each')
+            eargs = [', '.join('{0}: {1}'.format(k, n)
+                               for k, n in sorted(lengths.items()))]
+            raise _error(emsg.format(*eargs))
         count = max(lengths.values()) if lengths else 1
         rows = [{key: (value[it] if isinstance(value, (list, tuple))
                        else value) for key, value in lowered.items()}
@@ -153,14 +157,17 @@ def signals(fake) -> List[Dict]:
         rows = [{str(key).lower(): value for key, value in row.items()}
                 for row in fake]
     else:
-        raise _error('a dictionary (one list per key, one entry per signal) '
-                     'or a list of dictionaries, not {0!r}'.format(fake))
+        emsg = ('a dictionary (one list per key, one entry per'
+               ' signal) or a list of dictionaries, not {0!r}')
+        eargs = [fake]
+        raise _error(emsg.format(*eargs))
     out = []
     for index, row in enumerate(rows):
         unknown = sorted(set(row) - set(KEYS))
         if unknown:
-            raise _error('unknown key(s) {0} (known: {1})'.format(
-                ', '.join(unknown), ', '.join(KEYS)))
+            emsg = 'unknown key(s) {0} (known: {1})'
+            eargs = [', '.join(unknown), ', '.join(KEYS)]
+            raise _error(emsg.format(*eargs))
         for key in ('k', 'period'):
             if row.get(key) is None:
                 raise _error('signal {0} has no {1}'.format(index + 1, key))
@@ -170,16 +177,20 @@ def signals(fake) -> List[Dict]:
                       omega=_number(90.0 if row.get('omega') is None
                                     else row['omega'], 'omega', index))
         if signal['period'] <= 0:
-            raise _error('the period of signal {0} is {1} d'.format(
-                index + 1, signal['period']))
+            emsg = 'the period of signal {0} is {1} d'
+            eargs = [index + 1, signal['period']]
+            raise _error(emsg.format(*eargs))
         if not 0 <= signal['e'] < 1:
-            raise _error('the eccentricity of signal {0} is {1}, not in '
-                         '[0, 1)'.format(index + 1, signal['e']))
+            emsg = ('the eccentricity of signal {0} is {1}, not in'
+                   ' [0, 1)')
+            eargs = [index + 1, signal['e']]
+            raise _error(emsg.format(*eargs))
         epochs = [key for key in ('phase', 't0', 'tp')
                   if row.get(key) is not None]
         if len(epochs) > 1:
-            raise _error('signal {0} gives {1}: one of phase, t0 and tp'
-                         .format(index + 1, ' and '.join(epochs)))
+            emsg = 'signal {0} gives {1}: one of phase, t0 and tp'
+            eargs = [index + 1, ' and '.join(epochs)]
+            raise _error(emsg.format(*eargs))
         epoch = epochs[0] if epochs else 'phase'
         signal[epoch] = _number(row.get(epoch) or 0.0, epoch, index)
         # one of the star's known planets: said only when it is
@@ -447,11 +458,15 @@ def add_to_berv(inst, header, berv):
     try:
         bjd = float(inst.get_rjd_value(header)) + 2400000.0
     except Exception as exc:                                  # noqa: BLE001
-        raise _error('a spectrum of {0} gives no time ({1}): its injected '
-                     'velocity cannot be had'.format(folder, exc))
+        emsg = ('a spectrum of {0} gives no time ({1}): its injected'
+               ' velocity cannot be had')
+        eargs = [folder, exc]
+        raise _error(emsg.format(*eargs))
     if not np.isfinite(bjd):
-        raise _error('a spectrum of {0} has no finite time: its injected '
-                     'velocity cannot be had'.format(folder))
+        emsg = ('a spectrum of {0} has no finite time: its injected'
+               ' velocity cannot be had')
+        eargs = [folder]
+        raise _error(emsg.format(*eargs))
     return float(mp.add_velocities(float(berv),
                                    float(velocity(bjd, found)[0])))
 
@@ -529,9 +544,10 @@ def prepare(science_root: str, star: str, found: List[Dict], log=None):
     :return: tuple (str, list of dict or None)
     """
     if injected(star):
-        raise _error('{0} is already an injection test\'s object: give the '
-                     'star itself ({1})'.format(
-                        star, DERIVED.sub('', star)[:-len(MARK)]))
+        emsg = ('{0} is already an injection test\'s object: give the'
+               ' star itself ({1})')
+        eargs = [star, DERIVED.sub('', star)[:-len(MARK)]]
+        raise _error(emsg.format(*eargs))
     source = os.path.join(science_root, star)
     if not os.path.isdir(source):
         raise _error('no folder {0}'.format(source))
@@ -574,9 +590,81 @@ def prepare(science_root: str, star: str, found: List[Dict], log=None):
     if log is not None:
         said = ', '.join('{0} {1}{2}'.format(n, how, 's' if n > 1 else '')
                          for how, n in sorted(made.items()))
-        log('injection test: {0} is {1} with {2} added to the BERV ({3} '
-            'spectra{4}{5})'.format(name, star, describe(found), len(files),
-                                    ', ' + said + ' made' if said else '',
-                                    ', {0} gone'.format(removed)
-                                    if removed else ''))
+        msg = ('injection test: {0} is {1} with {2} added to the BERV ({3} '
+               'spectra{4}{5})')
+        margs = [name, star, describe(found), len(files),
+                ', ' + said + ' made' if said else '',
+                ', {0} gone'.format(removed)
+                if removed else '']
+        log(msg.format(*margs))
     return name, previous
+
+
+def put_aside(data_dir: str, name: str, science_subdir: str, previous,
+              log=None):
+    """What LBL made from an injected object with other signals, moved to
+    DATA_DIR/pca2d/<name>/superseded/<date> (moved, not deleted: two
+    injections are compared), said with its size.
+
+    :param log: a function(message) that says what was moved, or None
+    """
+    from lbl.recipes import lbl_pca2d
+    going = lbl_pca2d.lbl_products(data_dir, name, science_subdir)
+    if not going:
+        return
+    stamp = datetime.datetime.now().strftime('%y%m%d_%H%M%S')
+    aside = os.path.join(data_dir, 'pca2d', name, 'superseded', stamp)
+    total = 0
+    for path in going:
+        target = os.path.join(aside, os.path.relpath(path, data_dir))
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        total += lbl_pca2d.size_of(path)
+        shutil.move(path, target)
+    if log is not None:
+        msg = ('injection test: what LBL made from {0} with {1} ({2} items, '
+               '{3:.1f} GB) moved to {4}: made with other signals, none of '
+               'it may be reused')
+        margs = [name, describe(previous) if previous
+                else 'no signal recorded', len(going), total / 1e9,
+                aside]
+        log(msg.format(*margs))
+
+
+def inject(data_dir: str, science_subdir: str, object_sciences: list,
+          object_comparisons, data_types, found: list,
+          log_info=None, log_warning=None) -> tuple:
+    """The injection test's objects: each science object's <object>_inj
+    made (prepare), and the run's names moved to them:
+    (object_sciences, object_comparisons). A template that was a
+    science object of the run becomes that object's injected one; another
+    star's, or a vetted one, stays as it is.
+
+    What LBL made from <object>_inj with other signals (or none) is put
+    aside in DATA_DIR/pca2d/<object>_inj/superseded/<date>, since none of
+    it may be reused; PCA2D makes its correction again by itself (the
+    signals are in its request).
+
+    :param log_info: a function(message), prepare()'s own, or None
+    :param log_warning: a function(message), put_aside()'s own, or None
+    """
+    science_root = os.path.join(data_dir, science_subdir)
+    renamed = dict()
+    count = len(object_sciences)
+    for num, objname in enumerate(object_sciences):
+        data_type = lbl_misc.wraplistcheck(data_types, 'DATA_TYPES',
+                                           iteration=num, length=count)
+        if data_type != 'SCIENCE':
+            continue
+        name, previous = prepare(science_root, objname, found,
+                                 log=log_info)
+        renamed[objname] = name
+        if previous != found:
+            put_aside(data_dir, name, science_subdir, previous,
+                     log=log_warning)
+    sciences = [renamed.get(objname, objname) for objname in object_sciences]
+    if isinstance(object_comparisons, (list, tuple)):
+        comparisons = [renamed.get(other, other)
+                       for other in object_comparisons]
+    else:
+        comparisons = renamed.get(object_comparisons, object_comparisons)
+    return sciences, comparisons

@@ -86,6 +86,9 @@ def carmenes_vis():
     rparams['SKIP_LBL_MASK'] = True
     rparams['SKIP_LBL_COMPUTE'] = True
     rparams['SKIP_LBL_COMPILE'] = True
+    # the pca2d precleaning, nominal settings (PCA2D.md)
+    rparams['PCA2D'] = dict(n_star=1)
+    rparams['SKIP_LBL_PCA2D'] = True
     # return parameters
     return rparams
 
@@ -113,6 +116,9 @@ def espresso():
     rparams['SKIP_LBL_MASK'] = True
     rparams['SKIP_LBL_COMPUTE'] = True
     rparams['SKIP_LBL_COMPILE'] = True
+    # the pca2d precleaning, nominal settings (PCA2D.md)
+    rparams['PCA2D'] = dict(n_star=1)
+    rparams['SKIP_LBL_PCA2D'] = True
     # return parameters
     return rparams
 
@@ -140,6 +146,9 @@ def harps_orig():
     rparams['SKIP_LBL_MASK'] = True
     rparams['SKIP_LBL_COMPUTE'] = True
     rparams['SKIP_LBL_COMPILE'] = True
+    # the pca2d precleaning, nominal settings (PCA2D.md)
+    rparams['PCA2D'] = dict(n_star=1)
+    rparams['SKIP_LBL_PCA2D'] = True
     # return parameters
     return rparams
 
@@ -166,6 +175,9 @@ def harps_eso():
     rparams['SKIP_LBL_MASK'] = True
     rparams['SKIP_LBL_COMPUTE'] = True
     rparams['SKIP_LBL_COMPILE'] = True
+    # the pca2d precleaning, nominal settings (PCA2D.md)
+    rparams['PCA2D'] = dict(n_star=1)
+    rparams['SKIP_LBL_PCA2D'] = True
     # return parameters
     return rparams
 
@@ -193,6 +205,9 @@ def nirps_ha_apero():
     rparams['SKIP_LBL_MASK'] = True
     rparams['SKIP_LBL_COMPUTE'] = True
     rparams['SKIP_LBL_COMPILE'] = True
+    # the pca2d precleaning, nominal settings (PCA2D.md)
+    rparams['PCA2D'] = dict(n_star=1, n_earth=7)
+    rparams['SKIP_LBL_PCA2D'] = True
     # return parameters
     return rparams
 
@@ -220,6 +235,9 @@ def nirps_he_apero():
     rparams['SKIP_LBL_MASK'] = True
     rparams['SKIP_LBL_COMPUTE'] = True
     rparams['SKIP_LBL_COMPILE'] = True
+    # the pca2d precleaning, nominal settings (PCA2D.md)
+    rparams['PCA2D'] = dict(n_star=1, n_earth=7)
+    rparams['SKIP_LBL_PCA2D'] = True
     # return parameters
     return rparams
 
@@ -247,6 +265,9 @@ def nirps_ha_eso():
     rparams['SKIP_LBL_MASK'] = True
     rparams['SKIP_LBL_COMPUTE'] = True
     rparams['SKIP_LBL_COMPILE'] = True
+    # the pca2d precleaning, nominal settings (PCA2D.md)
+    rparams['PCA2D'] = dict(n_star=1, n_earth=7)
+    rparams['SKIP_LBL_PCA2D'] = True
     # return parameters
     return rparams
 
@@ -274,6 +295,9 @@ def nirps_he_eso():
     rparams['SKIP_LBL_MASK'] = True
     rparams['SKIP_LBL_COMPUTE'] = True
     rparams['SKIP_LBL_COMPILE'] = True
+    # the pca2d precleaning, nominal settings (PCA2D.md)
+    rparams['PCA2D'] = dict(n_star=1, n_earth=7)
+    rparams['SKIP_LBL_PCA2D'] = True
     # return parameters
     return rparams
 
@@ -301,6 +325,9 @@ def spirou_apero():
     rparams['SKIP_LBL_MASK'] = True
     rparams['SKIP_LBL_COMPUTE'] = True
     rparams['SKIP_LBL_COMPILE'] = True
+    # the pca2d precleaning, nominal settings (PCA2D.md)
+    rparams['PCA2D'] = dict(n_star=1)
+    rparams['SKIP_LBL_PCA2D'] = True
     # return parameters
     return rparams
 
@@ -327,6 +354,9 @@ def spirou_cadc():
     rparams['SKIP_LBL_MASK'] = True
     rparams['SKIP_LBL_COMPUTE'] = True
     rparams['SKIP_LBL_COMPILE'] = True
+    # the pca2d precleaning, nominal settings (PCA2D.md)
+    rparams['PCA2D'] = dict(n_star=1)
+    rparams['SKIP_LBL_PCA2D'] = True
     # return parameters
     return rparams
 
@@ -354,6 +384,9 @@ def harpsn_orig():
     rparams['SKIP_LBL_MASK'] = True
     rparams['SKIP_LBL_COMPUTE'] = True
     rparams['SKIP_LBL_COMPILE'] = True
+    # the pca2d precleaning, nominal settings (PCA2D.md)
+    rparams['PCA2D'] = dict(n_star=1)
+    rparams['SKIP_LBL_PCA2D'] = True
     # return parameters
     return rparams
 
@@ -380,6 +413,9 @@ def harpsn_eso():
     rparams['SKIP_LBL_MASK'] = True
     rparams['SKIP_LBL_COMPUTE'] = True
     rparams['SKIP_LBL_COMPILE'] = True
+    # the pca2d precleaning, nominal settings (PCA2D.md)
+    rparams['PCA2D'] = dict(n_star=1)
+    rparams['SKIP_LBL_PCA2D'] = True
     # return parameters
     return rparams
 
@@ -407,6 +443,9 @@ def maroonx_b():
     rparams['SKIP_LBL_MASK'] = True
     rparams['SKIP_LBL_COMPUTE'] = True
     rparams['SKIP_LBL_COMPILE'] = True
+    # the pca2d precleaning, nominal settings (PCA2D.md)
+    rparams['PCA2D'] = dict(n_star=1)
+    rparams['SKIP_LBL_PCA2D'] = True
     # return parameters
     return rparams
 
@@ -434,6 +473,9 @@ def maroonx_r():
     rparams['SKIP_LBL_MASK'] = True
     rparams['SKIP_LBL_COMPUTE'] = True
     rparams['SKIP_LBL_COMPILE'] = True
+    # the pca2d precleaning, nominal settings (PCA2D.md)
+    rparams['PCA2D'] = dict(n_star=1)
+    rparams['SKIP_LBL_PCA2D'] = True
     # return parameters
     return rparams
 
@@ -461,6 +503,9 @@ def sophie():
     rparams['SKIP_LBL_MASK'] = True
     rparams['SKIP_LBL_COMPUTE'] = True
     rparams['SKIP_LBL_COMPILE'] = True
+    # the pca2d precleaning, nominal settings (PCA2D.md)
+    rparams['PCA2D'] = dict(n_star=1)
+    rparams['SKIP_LBL_PCA2D'] = True
     # return parameters
     return rparams
 
@@ -488,6 +533,9 @@ def coralie():
     rparams['SKIP_LBL_MASK'] = True
     rparams['SKIP_LBL_COMPUTE'] = True
     rparams['SKIP_LBL_COMPILE'] = True
+    # the pca2d precleaning, nominal settings (PCA2D.md)
+    rparams['PCA2D'] = dict(n_star=1)
+    rparams['SKIP_LBL_PCA2D'] = True
     # return parameters
     return rparams
 
@@ -513,6 +561,9 @@ def expres():
     rparams['SKIP_LBL_MASK'] = True
     rparams['SKIP_LBL_COMPUTE'] = True
     rparams['SKIP_LBL_COMPILE'] = True
+    # the pca2d precleaning, nominal settings (PCA2D.md)
+    rparams['PCA2D'] = dict(n_star=1)
+    rparams['SKIP_LBL_PCA2D'] = True
     # return parameters
     return rparams
 
@@ -539,6 +590,9 @@ def harpsn_essp():
     rparams['SKIP_LBL_MASK'] = True
     rparams['SKIP_LBL_COMPUTE'] = True
     rparams['SKIP_LBL_COMPILE'] = True
+    # the pca2d precleaning, nominal settings (PCA2D.md)
+    rparams['PCA2D'] = dict(n_star=1)
+    rparams['SKIP_LBL_PCA2D'] = True
     # return parameters
     return rparams
 
@@ -565,6 +619,9 @@ def harps_essp():
     rparams['SKIP_LBL_MASK'] = True
     rparams['SKIP_LBL_COMPUTE'] = True
     rparams['SKIP_LBL_COMPILE'] = True
+    # the pca2d precleaning, nominal settings (PCA2D.md)
+    rparams['PCA2D'] = dict(n_star=1)
+    rparams['SKIP_LBL_PCA2D'] = True
     # return parameters
     return rparams
 
@@ -591,6 +648,9 @@ def expres_essp():
     rparams['SKIP_LBL_MASK'] = True
     rparams['SKIP_LBL_COMPUTE'] = True
     rparams['SKIP_LBL_COMPILE'] = True
+    # the pca2d precleaning, nominal settings (PCA2D.md)
+    rparams['PCA2D'] = dict(n_star=1)
+    rparams['SKIP_LBL_PCA2D'] = True
     # return parameters
     return rparams
 
@@ -617,9 +677,11 @@ def neid_essp():
     rparams['SKIP_LBL_MASK'] = True
     rparams['SKIP_LBL_COMPUTE'] = True
     rparams['SKIP_LBL_COMPILE'] = True
+    # the pca2d precleaning, nominal settings (PCA2D.md)
+    rparams['PCA2D'] = dict(n_star=1)
+    rparams['SKIP_LBL_PCA2D'] = True
     # return parameters
     return rparams
-
 
 
 # =============================================================================

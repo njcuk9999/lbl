@@ -106,8 +106,11 @@ import yaml
 from astropy.io import fits
 from astropy.table import Table
 
+from lbl.core import base_classes
 from lbl.core import io
 from lbl.core import math as mp
+
+LblException = base_classes.LblException
 
 # =============================================================================
 # Define variables
@@ -161,8 +164,9 @@ def _interval(value, what: str) -> Tuple[float, float]:
     """[lo, hi] of the catalog, checked"""
     lo, hi = (float(v) for v in value)
     if not lo < hi:
-        raise ValueError('{0}: [{1}, {2}] is not an interval '
-                         '({3})'.format(what, lo, hi, CATALOG))
+        emsg = '{0}: [{1}, {2}] is not an interval ({3})'
+        eargs = [what, lo, hi, CATALOG]
+        raise LblException(emsg.format(*eargs))
     return lo, hi
 
 
@@ -187,7 +191,7 @@ def load_lines() -> List[Dict]:
                                         ranges[1][0] >= window[1]):
                 emsg = ('{0}: two pseudo-continuum ranges are needed, one '
                         'blueward of the window and one redward ({1})')
-                raise ValueError(emsg.format(name, CATALOG))
+                raise LblException(emsg.format(name, CATALOG))
             lines.append(dict(NAME=name, LABEL=line['label'],
                               SPECIES=line['species'], KIND=line['kind'],
                               BAND=line['band'], WAVE=float(line['wave']),

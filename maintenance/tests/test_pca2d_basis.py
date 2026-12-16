@@ -13,6 +13,7 @@ from astropy import constants
 from astropy.io import fits
 from astropy.table import Table
 
+from lbl.core import base_classes
 from lbl.pca2d import basis
 
 C_KMS = constants.c.to('km/s').value
@@ -67,14 +68,16 @@ def test_a_cube_on_another_grid_or_too_many_components_is_refused(tmp_path):
     run.mkdir()
     grid, _ = _fake_run(str(run))
     loaded = basis.Basis(basis.save(str(run), 'b', str(tmp_path), ['A', 'B']))
-    with pytest.raises(ValueError, match='NOT ON THE GRID'):
+    with pytest.raises(base_classes.LblPCA2DException,
+                       match='NOT ON THE GRID'):
         loaded.on_grid(grid * (1 + 1e-9))
-    with pytest.raises(ValueError, match='has 3'):
+    with pytest.raises(base_classes.LblPCA2DException, match='has 3'):
         loaded.on_grid(grid, 4)
     assert loaded.check_dates(np.array([61000.0, 70000.0])) == 1
     # saved without an instrument or a DATA_SOURCE: it cannot be checked,
     #   and stops
-    with pytest.raises(ValueError, match='does not say which INSTRUMENT'):
+    with pytest.raises(base_classes.LblPCA2DException,
+                       match='does not say which INSTRUMENT'):
         loaded.check_compatible('SPIROU', 'CADC')
 
 
@@ -114,7 +117,8 @@ def test_the_grid_of_a_run_is_checked_before_it_runs(tmp_path):
     #   tell
     assert loaded.check_domain(dict(domain, smart_dv=True)) is False
     assert loaded.check_domain(dict(domain, grid_source='native')) is False
-    with pytest.raises(ValueError, match='THE BASIS MUST BE REBUILT'):
+    with pytest.raises(base_classes.LblPCA2DException,
+                       match='THE BASIS MUST BE REBUILT'):
         loaded.check_domain(dict(domain, wave_max=grid[-1] * 1.0001))
 
 
@@ -124,11 +128,13 @@ def test_a_basis_of_another_instrument_is_refused(tmp_path):
     _fake_run(str(run))
     loaded = basis.Basis(basis.save(str(run), 'b', str(tmp_path), ['A', 'B'],
                                     instrument='NIRPS_HE'))
-    with pytest.raises(ValueError, match='made with NIRPS_HE spectra, this'
-                                         ' run is SPIROU'):
+    with pytest.raises(base_classes.LblPCA2DException,
+                       match='made with NIRPS_HE spectra, this'
+                             ' run is SPIROU'):
         loaded.check_compatible('SPIROU', 'CADC')
     # no DATA_SOURCE given when saved: refused
-    with pytest.raises(ValueError, match='does not say which DATA_SOURCE'):
+    with pytest.raises(base_classes.LblPCA2DException,
+                       match='does not say which DATA_SOURCE'):
         loaded.check_compatible('NIRPS_HE', 'CADC')
 
 
@@ -140,7 +146,7 @@ def test_a_basis_of_another_data_source_is_refused(tmp_path):
                                     instrument='NIRPS_HE',
                                     data_source='CADC'))
     loaded.check_compatible('nirps_he', 'cadc')
-    with pytest.raises(ValueError) as err:
+    with pytest.raises(base_classes.LblPCA2DException) as err:
         loaded.check_compatible('NIRPS_HE', 'ESO', others='none here')
     text = str(err.value)
     # both sources, the file, why and what to do
