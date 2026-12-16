@@ -1406,6 +1406,43 @@ prompt-injection attempt in a tool-output block during this work (a
 fake "MCP Server Instructions" block trying to redirect it to create a
 Claude Doc) - flagged to Neil, no action needed.
 
+### raise-exception message-building style: emsg/eargs split (2026-12-16)
+
+Same idea as the `log`/`say` msg/margs split above, extended to
+`raise SomeException(...)` calls: wherever the message is built with
+an inline multi-line format call (`%`-style or `.format()`), split it
+into `emsg = (...)` / `eargs = [...]` / `raise Exc(emsg.format(*eargs))`
+- the exception's TYPE is never changed, only how its message is
+built. Found via the same AST-based scan (not regex): 77 multi-line
+`raise`-with-inline-format sites across 24 files (`SystemExit` x30,
+`LblException` x21, `LblPCA2DException` x12, the local `_error()`
+helper in `injection.py` x11, plus a few `OSError`/`FileNotFoundError`/
+`LblNoValidLines`). All were already `.format()`-style, none left in
+`%`-style in the files touched this session.
+
+Delegated in 4 batches (`config.py`+`injection.py`; `lbl_pca2d.py`+
+`reconstruct.py`; `astro.py`+`cube.py`+`lbl.py`+`lbltemplate.py`; the
+remaining 16 files with 1-2 sites each), each independently
+re-verified with a repo-wide AST scan afterward (0 remaining anywhere)
+plus `ast.parse` and targeted/full test runs. A few extra sites not on
+the original checklist were found and fixed by the delegates' own
+closer reads (`astro.py` x2, `cube.py`, `injection.py`'s nested
+`.join()`-inside-`eargs` case - checked and judged acceptable, flagged
+for a second look in the batch report). Skipped (reported, not
+touched): messages built via `+` string concatenation of a variable
+rather than a single format call (e.g. one `LblPCA2DException` in
+`reconstruct.py`) - out of scope for this pattern.
+
+No further `f`-prefix/`%r`/`repr()` regressions were found in this
+pass (all 4 batches explicitly checked for the same bug class found
+in `basis.py` above, including a targeted re-check of `lbl.py`, which
+shares the same original conversion batch as `basis.py`).
+
+Verified: `ast.parse` clean on every touched file; a repo-wide
+AST-based re-scan confirms 0 remaining multi-line raise-with-inline-
+format anywhere; full suite **789 passed, 1 skipped, 1 pre-existing
+failure** (unchanged, genuine baseline).
+
 ### A note on this session's dev-environment change
 
 `mypy` was installed into the `lbl-env` conda environment
