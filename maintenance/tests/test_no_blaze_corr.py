@@ -58,7 +58,8 @@ def test_order_per_row_blaze_is_a_sinc_of_one_order(instrument, source):
 
 def test_espresso_takes_every_other_centre():
     wave = _wave_map(np.arange(150, 90, -1), slices=2)
-    _, blaze = _inst('ESPRESSO').no_blaze_corr(np.ones_like(wave), wave)
+    _, blaze = _inst('ESPRESSO', 'ESO').no_blaze_corr(np.ones_like(wave),
+                                                       wave)
     # without its stride the pairs of slices give an absurd order, and a
     #   period far too short: near zero at the ends
     assert _edge(blaze) == pytest.approx((2 / np.pi) ** 2, abs=0.02)

@@ -42,9 +42,12 @@ log = io.log
 # =============================================================================
 class Espresso(eso.ESOInstrument, Instrument):
     def __init__(self, params: base_classes.ParamDict,
-                 args: base_classes.ParamDict):
+                 args: base_classes.ParamDict, name: str = None):
+        # get the name
+        if name is None:
+            name = 'ESPRESSO'
         # call to super function
-        super().__init__('ESPRESSO')
+        super().__init__(name)
         # extra parameters (specific to instrument)
         self.default_template_name = 'LBL_Template_{0}_espresso.fits'
         self.default_mask_name = 'LBL_Mask_{obj}_{mtype}_espresso.fits'
@@ -95,9 +98,11 @@ class Espresso(eso.ESOInstrument, Instrument):
         self.param_set('HP_WIDTH', 256, source=func_name)
         # approximate mean resolution in lambda/dlambda
         self.param_set('APPROX_RESOLUTION', 140000, source=func_name)
-        # the S2D, read through this class (fibre A, the science)
+        # the S2D, read through this class (fibre A, the science): the
+        #    shape (order by order) is common to both data sources, the
+        #    file name is not, so PCA2D_INPUT_PATTERN is set by
+        #    Espresso_ESO/Espresso_DACE, never here
         self.param_set('PCA2D_INPUT_FORMAT', 's2d', source=func_name)
-        self.param_set('PCA2D_INPUT_PATTERN', '*_S2D_A.fits', source=func_name)
         # the windows of the PCA2D figures (centre:width in nm): the O2 A,
         #    B and gamma bands and water, near the middle of an order's
         #    blaze, and the sodium D and magnesium b lines as stellar
@@ -870,6 +875,83 @@ class Espresso(eso.ESOInstrument, Instrument):
         # ---------------------------------------------------------------------
         # return this binning dictionary
         return binned
+
+
+# =============================================================================
+# Define ESPRESSO ESO class
+# =============================================================================
+class Espresso_ESO(Espresso):
+    def __init__(self, params: base_classes.ParamDict,
+                 args: base_classes.ParamDict, name: str = None):
+        # get the name
+        if name is None:
+            name = 'ESPRESSO_ESO'
+        # call to super function
+        super().__init__(params, args, name)
+        # set parameters for instrument
+        self.params = params
+        # override params
+        self.param_override()
+        # update from args
+        self.update_from_args(args)
+
+    def param_override(self):
+        """
+        Parameter override for ESPRESSO ESO parameters
+        (update default params)
+
+        :return: None - updates self.params
+        """
+        # set function name
+        func_name = __NAME__ + '.Espresso_ESO.override()'
+        # first run the inherited method
+        super().param_override()
+        # the S2D of the ESO archive, read through this class (fibre A,
+        #    the science)
+        self.param_set('PCA2D_INPUT_PATTERN', '*_S2D_A.fits',
+                       source=func_name)
+
+
+# =============================================================================
+# Define ESPRESSO DACE class
+# =============================================================================
+class Espresso_DACE(Espresso):
+    """
+    ESPRESSO as DACE serves it: every run reduced by the ESPRESSO pipeline
+    (espdr) and named ES_S2DA_<id>_<date>_<binning>_<unit>.fits, unlike the
+    ESO archive's r.ESPRESSO.<date>_S2D_A.fits (Espresso_ESO). The header
+    keywords this class reads (KW_BERV, KW_BJD, KW_BLAZE_FILE...) are the
+    same HIERARCH ESO QC/PRO ones either way, since DACE reprocesses with
+    the ESO pipeline itself; only the file name differs
+    """
+    def __init__(self, params: base_classes.ParamDict,
+                 args: base_classes.ParamDict, name: str = None):
+        # get the name
+        if name is None:
+            name = 'ESPRESSO_DACE'
+        # call to super function
+        super().__init__(params, args, name)
+        # set parameters for instrument
+        self.params = params
+        # override params
+        self.param_override()
+        # update from args
+        self.update_from_args(args)
+
+    def param_override(self):
+        """
+        Parameter override for ESPRESSO DACE parameters
+        (update default params)
+
+        :return: None - updates self.params
+        """
+        # set function name
+        func_name = __NAME__ + '.Espresso_DACE.override()'
+        # first run the inherited method
+        super().param_override()
+        # the S2D of DACE, read through this class (fibre A, the science)
+        self.param_set('PCA2D_INPUT_PATTERN', 'ES_S2DA_*.fits',
+                       source=func_name)
 
 
 # =============================================================================

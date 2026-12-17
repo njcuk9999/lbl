@@ -432,23 +432,35 @@ class MaroonX(Instrument):
                                 sci_hdr: io.LBLHeader,
                                 calib_directory: str,
                                 normalize: bool = True
-                                ):
+                                ) -> Tuple[np.ndarray, bool]:
         """
-        Load the blaze file using a science file header
+        Load the blaze for a science file: the configured BLAZE_FILE (or
+        the default blaze of the setup, Instrument.blaze_path), read
+        through the same load_blaze every other MaroonX step uses.
+        MaroonX's files carry no blaze filename of their own to read from
+        a header, unlike a FITS instrument's KW_BLAZE_FILE - sci_hdr is
+        unused for that reason.
 
-        :param science_file: str, the science file
+        :param science_file: str, the science file (for its wave solution)
         :param sci_image: np.array - the science image (if we don't have a
                           blaze, we need this for the shape of the blaze)
-        :param sci_hdr: io.LBLHeader - the science file header
-        :param calib_directory: str, the directory containing calibration files
-                                (i.e. containing the blaze files)
+        :param sci_hdr: io.LBLHeader - unused (see above)
+        :param calib_directory: str, the directory containing calibration
+                                files (i.e. containing the blaze files)
         :param normalize: bool, if True normalized the blaze per order
 
         :return: the blaze and a flag whether blaze is set to ones (science
                  image already blaze corrected)
         """
-        _ = science_file, sci_image, sci_hdr, calib_directory, normalize
-        raise self._not_implemented('load_blaze_from_science')
+        _ = sci_hdr
+        if self.params['BLAZE_CORRECTED']:
+            return np.ones_like(sci_image), True
+        abspath = self.blaze_path(calib_directory,
+                                  self.params.get('BLAZE_FILE'))
+        blaze = self.load_blaze(abspath, science_file, normalize)
+        if blaze is None:
+            return np.ones_like(sci_image), True
+        return blaze, False
 
     def write_pca2d_corrected(
             self, science_file: str, outpath: str, factor: np.ndarray,

@@ -21,6 +21,9 @@ from lbl import lbl_wrap
 #    requires: all_lbl_tests.tar  (contact Etienne Artigau for this file)
 TEST_PATH = '/scratch3/lbl/data/test/'
 
+# NCORES
+NCORES = 10
+
 # define which instruments to test (using functions in this module)
 INSTRUMENTS = [
                # 'carmenes_vis',
@@ -41,7 +44,7 @@ GLOBAL = dict()
 GLOBAL['PLOT'] = False
 
 # reset all data before running
-GLOBAL['RUN_LBL_RESET'] = False
+GLOBAL['RUN_LBL_RESET'] = True
 # Dictionary of table name for the file used in the projection against the
 #     derivative. Key is to output column name that will propagate into the
 #     final RDB table and the value is the filename of the table. The table
@@ -91,7 +94,7 @@ def espresso():
     rparams = dict()
     # LBL parameters
     rparams['INSTRUMENT'] = 'ESPRESSO'
-    rparams['DATA_SOURCE'] = 'None'
+    rparams['DATA_SOURCE'] = 'DACE'
     rparams['DATA_DIR'] = os.path.join(TEST_PATH, 'ESPRESSO')
     rparams['DATA_TYPES'] = ['SCIENCE']
     rparams['OBJECT_SCIENCE'] = ['LHS1140']
@@ -466,7 +469,7 @@ def coralie():
     rparams = dict()
     # LBL parameters
     rparams['INSTRUMENT'] = 'CORALIE'
-    rparams['DATA_SOURCE'] = 'None'
+    rparams['DATA_SOURCE'] = 'ORIG'
     rparams['DATA_DIR'] = os.path.join(TEST_PATH, 'CORALIE')
     rparams['DATA_TYPES'] = ['SCIENCE']
     rparams['OBJECT_SCIENCE'] = ['HD114082']

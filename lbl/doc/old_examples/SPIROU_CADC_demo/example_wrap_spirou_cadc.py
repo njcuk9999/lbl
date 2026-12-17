@@ -34,7 +34,7 @@ if __name__ == "__main__":
     #       NIRPS_HA: APERO or ESO
     #       NIRPS_HE: APERO or ESO
     #       CARMENES: None
-    #       ESPRESSO: None
+    #       ESPRESSO: ESO or DACE
     #       HARPS: None
     #       MAROONX: RED or BLUE
     rparams['DATA_SOURCE'] = 'CADC'

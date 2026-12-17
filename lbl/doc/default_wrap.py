@@ -46,7 +46,8 @@ if __name__ == "__main__":
 	#		NIRPS_HE: APERO or CADC or ESO
 	#		HARPS: ORIG or ESO
 	#		CARMENES: None
-	#		ESPRESSO: None
+	#		CORALIE: ORIG or DACE
+	#		ESPRESSO: ESO or DACE
 	#		HARPSN: ORIG or ESO
 	#		MAROONX: RED or BLUE
 	#		SOPHIE: None

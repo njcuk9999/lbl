@@ -26,19 +26,17 @@ WATER = 'TLPEH2O'
 DRY = 'TLPEOTR'
 #: the name of the original file, to find the spectrum again
 FILENAME = 'FILENAME'
-#: the header quantities that LBL copies over and that the report uses. A
-#: missing key is simply skipped: not every instrument writes them all, and
-#: a truncated report is better than a report that refuses to come out.
-#: Several names depending on the instrument, the first one present counts:
-#: APERO (SPIRou, NIRPS) writes BERV, the HARPS DRS HIERARCH ESO DRS BERV,
-#: the ESPRESSO one HIERARCH ESO QC BERV, the HARPS-N and SOPHIE DRS their
-#: TNG and OHP equivalents: with a single name, the BERV page would be
-#: missing for every instrument but one.
-BERV = ('BERV', 'HIERARCH ESO QC BERV', 'HIERARCH ESO DRS BERV',
-        'HIERARCH TNG QC BERV', 'HIERARCH TNG DRS BERV',
-        'HIERARCH OHP DRS BERV')
-AIRMASS = ('AIRMASS', 'HIERARCH ESO TEL AIRM START',
-           'HIERARCH TNG TEL AIRM START')
+#: BERV and AIRMASS, under one name whatever the instrument
+#: (general.make_rdb_table): every class reads them under its own header
+#: keyword (KW_BERV, KW_AIRMASS), so the rdb itself normalises them to
+#: these two columns rather than this module guessing which of an
+#: instrument's several possible keyword spellings was used. AIRMASS is
+#: computed from the target's RA/Dec and the site when no header carries
+#: one at all. A missing column is simply skipped: not every instrument
+#: writes them, and a truncated report is better than a report that
+#: refuses to come out.
+BERV = 'BERV'
+AIRMASS = 'AIRMASS'
 
 
 @functools.lru_cache(maxsize=64)

@@ -1,10 +1,11 @@
-"""Build the registered data and weight cubes, from s1d or from t.fits.
+"""Build the registered data and weight cubes, order by order (tfits, s2d,
+e2ds - one row per order; cube._build_tfits).
 
-The cube has one row per *measurement*, not per exposure. With s1d input that
-is the same thing. With t.fits input each exposure contributes two rows, the
-even orders and the odd orders resampled separately onto the same destination
-grid (see pca2d/tfits.py for why two is the right number). Rows carry
-`exposure` and `parity` columns so the two halves can be recombined afterwards.
+The cube has one row per *measurement*, not per exposure: each exposure
+contributes two rows, the even orders and the odd orders resampled
+separately onto the same destination grid (see pca2d/tfits.py for why two
+is the right number). Rows carry `exposure` and `parity` columns so the two
+halves can be recombined afterwards.
 
 With input.nightly_stack the "measurement" is a whole night rather than a
 single exposure: every exposure is still registered individually, with its own
@@ -197,35 +198,23 @@ def _save_cache(path: str, grid: np.ndarray, data: np.ndarray,
 # destination grid
 # --------------------------------------------------------------------------
 def destination_grid(
-        config: Dict[str, Any], files: List[str]
+        config: Dict[str, Any]
 ) -> Tuple[np.ndarray, float]:
     """The common wavelength grid every spectrum is resampled onto."""
     dom = config['domain']
-    source = dom.get('grid_source', 'magic')
-    if source == 'native':
-        if config['input'].get('format', 'tfits') == 'tfits':
-            raise LblPCA2DException(
-                "domain.grid_source = 'native' needs an s1d file to read"
-                " the grid from; t.fits carry no common grid. Use 'magic'."
-            )
-        grid = spio.magic_grid(files[0], dom['wave_min'], dom['wave_max'])
-        msg = 'recycling the native s1d_v grid from {}'
-        margs = [os.path.basename(files[0])]
-        log(msg.format(*margs))
-    else:
-        if dom.get('dv') is None:
-            raise LblPCA2DException(
-                'domain.dv is null and nothing has measured it. It is'
-                ' measured from the data only when domain.smart_dv is on'
-                ' AND the run names an object, as'
-                ' `lbl_pca2d --object NAME` does; reading a config'
-                ' straight into this stage does not. Put a number in'
-                ' domain.dv or go through the one command.')
-        grid = grids.magic_grid(dom['wave0'], dom['dv'], dom['wave_min'],
-                                dom['wave_max'])
-        msg = 'magic grid: anchor {:.3f} nm, step {:.4f} km/s'
-        margs = [float(dom['wave0']), float(dom['dv'])]
-        log(msg.format(*margs))
+    if dom.get('dv') is None:
+        raise LblPCA2DException(
+            'domain.dv is null and nothing has measured it. It is'
+            ' measured from the data only when domain.smart_dv is on'
+            ' AND the run names an object, as'
+            ' `lbl_pca2d --object NAME` does; reading a config'
+            ' straight into this stage does not. Put a number in'
+            ' domain.dv or go through the one command.')
+    grid = grids.magic_grid(dom['wave0'], dom['dv'], dom['wave_min'],
+                            dom['wave_max'])
+    msg = 'magic grid: anchor {:.3f} nm, step {:.4f} km/s'
+    margs = [float(dom['wave0']), float(dom['dv'])]
+    log(msg.format(*margs))
     var_dv = grids.grid_dv(grid)
     msg = 'domain {:.1f}-{:.1f} nm -> {} pixels at {:.4f} km/s'
     margs = [dom['wave_min'], dom['wave_max'], grid.size, var_dv]
@@ -475,9 +464,6 @@ def _merge_meta(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
 #: but the shape, and the shape is what decides the builder.
 ORDER_FORMATS = frozenset({'tfits', 's2d', 'e2ds'})
 
-#: the formats already stitched onto a single grid, which _build_s1d can read
-FLAT_FORMATS = frozenset({'s1d'})
-
 
 # --------------------------------------------------------------------------
 # main entry point
@@ -534,21 +520,19 @@ def build_cube(
         raise LblPCA2DException(emsg.format(*eargs))
     log('found {} files in {}'.format(len(files), source), 'value')
 
-    grid, _ = destination_grid(config, files)
-    # WHAT `format` DECIDES: one spectrum per ORDER or a spectrum already
-    # stitched. The names are those of the file formats (t.fits, S2D, e2ds,
-    # s1d), but the only thing that changes here is the dimension:
-    # _build_tfits walks through the orders, _build_s1d through a single
-    # grid. The name also serves to label the cached cube, so that a listing
-    # of the folder says which format it comes from.
+    grid, _ = destination_grid(config)
+    # WHAT `format` DECIDES: one spectrum per ORDER. The names are those of
+    # the file formats (t.fits, S2D, e2ds), but the only thing that changes
+    # here is which reader built them (readers.reads_natively) - the shape
+    # is the same order-by-order one for all of them (_build_tfits). The
+    # name also serves to label the cached cube, so that a listing of the
+    # folder says which format it comes from.
     fmt = str(inp.get('format', 'tfits'))
     snippets: Dict[Tuple[int, int], Dict[str, np.ndarray]] = {}
     if fmt in ORDER_FORMATS:
         result = _build_tfits(config, files, grid, snippets, own_fit)
-    elif fmt in FLAT_FORMATS:
-        result = _build_s1d(config, files, grid, own_fit)
     else:
-        known = ', '.join(sorted(ORDER_FORMATS | FLAT_FORMATS))
+        known = ', '.join(sorted(ORDER_FORMATS))
         emsg = 'unknown input.format: {!r} (expected one of {})'
         eargs = [fmt, known]
         raise LblPCA2DException(emsg.format(*eargs))
@@ -774,13 +758,18 @@ def _build_tfits(
     msg = 'nightly stacking: {} ({})'
     margs = ['on' if stack else 'off', why]
     log(msg.format(*margs), 'value')
+    try:
+        inst = _readers.profile_of(config)
+    except Exception:                                         # noqa: BLE001
+        inst = None
     files, labels = spnights.group_files(
         files, stack, extension=1,
         bundle=spnights.bundle_settings(inp) if stack else None,
         berv_of=lambda path: _readers.file_observer_berv(config, path),
         orbits=config['registration'].get('orbits'),
         velocities=config['registration'].get('velocities'),
-        longitude=spnights.config_longitude(config) if stack else None)
+        longitude=spnights.config_longitude(config) if stack else None,
+        inst=inst)
     n_groups = len(set(labels))
     _check_memory(config, 2 * n_groups, n_pixels)
 
@@ -915,172 +904,6 @@ def _parity_agreement(
     if not np.isfinite(expected) or expected <= 0:
         return np.nan
     return float(np.std(difference) / expected)
-
-
-# --------------------------------------------------------------------------
-# s1d path (rows are exposures, parity is always 0)
-# --------------------------------------------------------------------------
-def _build_s1d(
-        config: Dict[str, Any], files: List[str], grid: np.ndarray,
-        own_fit: bool = True
-) -> Tuple[np.ndarray, np.ndarray, np.ndarray, Optional[np.ndarray], Table]:
-    dom = config['domain']
-    inp = config['input']
-    reg = config['registration']
-    hip = config['highpass']
-    wcf = config['weights']
-
-    spio.check_common_grid(files)
-    stack, why = resolve_stacking(config, len(files), grid.size)
-    msg = 'nightly stacking: {} ({})'
-    margs = ['on' if stack else 'off', why]
-    log(msg.format(*margs), 'value')
-    files, labels = spnights.group_files(
-        files, stack, extension=0,
-        bundle=spnights.bundle_settings(config['input']) if stack else None,
-        berv_of=lambda path: _readers.file_observer_berv(config, path),
-        orbits=config['registration'].get('orbits'),
-        velocities=config['registration'].get('velocities'),
-        longitude=spnights.config_longitude(config) if stack else None)
-    n_groups = len(set(labels))
-    n_pixels = grid.size
-    _check_memory(config, n_groups, n_pixels)
-
-    use_recon = wcf.get('telluric_mode') == 'recon'
-    coadd = _Coadder(n_groups, 1, n_pixels, CUBE_DTYPE, use_recon)
-
-    n_missing_recon = 0
-    n_used = 0
-    n_rejected = 0
-    reasons: Counter = Counter()
-    observer_frame = reg['frame'] == 'observer'
-    pad = max(40.0, abs(reg['target_berv']) + 40.0)
-
-    paired = _bar(zip(files, labels), total=len(files),
-                 desc='reading spectra', unit='file')
-    for row_it, (path, label) in enumerate(paired):
-        try:
-            wave, flux, s1d_w, meta = spio.read_spectrum(
-                path, dom['wave_min'], dom['wave_max'], pad_kms=pad,
-            )
-        except Exception as exc:                        # noqa: BLE001
-            msg = 'skipping {} ({})'
-            margs = [os.path.basename(path), exc]
-            log(msg.format(*margs), 'warn')
-            continue
-
-        if inp['object'] is not None and not same_object(
-                meta, inp.get('object_header') or inp['object']):
-            msg = 'skipping {} (OBJECT={}, DRSOBJN={}, not {})'
-            margs = [meta['filename'], meta['object'],
-                    meta.get('drsobjn'),
-                    inp.get('object_header') or inp['object']]
-            log(msg.format(*margs), 'warn')
-            continue
-        meta = one_object(meta, inp)
-        reason = _quality_reason(meta, wave, config['quality'],
-                                 _nights_longitude(config))
-        if reason is not None:
-            log('rejecting {}: {}'.format(meta['filename'], reason), 'warn')
-            n_rejected += 1
-            reasons[reason] += 1
-            continue
-
-        if wcf['mode'] == 'photon':
-            sig_obs = prep.photon_sigma(flux, s1d_w, meta['snr_band'],
-                                        wcf['snr_pixel_scale'])
-        else:
-            sig_obs = np.ones_like(flux)
-
-        if hip['method'] == 'none':
-            positive = np.isfinite(flux) & (flux > 0)
-            log_flux = np.log(np.where(positive, flux, 1.0))
-            values = np.where(positive, log_flux, 0.0)
-            good = positive
-        elif hip['frame'] == 'observer':
-            values, good = prep.highpass(flux, hip['window'],
-                                         hip['polyorder'], hip['mode'])
-        else:
-            positive = np.isfinite(flux) & (flux > 0)
-            values, good = np.where(positive, flux, np.nan), positive
-
-        good &= np.isfinite(sig_obs)
-        berv = 0.0 if observer_frame else float(meta['berv'])
-        target = 0.0 if observer_frame else float(reg['target_berv'])
-
-        reg_values, reg_good = prep.register(
-            wave, values, good, berv, target, grid,
-            spline_order=reg['spline_order'],
-            mask_threshold=reg['mask_threshold'],
-        )
-        sig_filled = np.where(good, sig_obs, np.nanmedian(sig_obs))
-        reg_sigma, _ = prep.register(
-            wave, sig_filled, good, berv, target,
-            grid, spline_order=1, mask_threshold=reg['mask_threshold'],
-        )
-        if hip['method'] != 'none' and hip['frame'] != 'observer':
-            reg_values, hp_good = prep.highpass(
-                np.where(reg_good, reg_values, np.nan),
-                hip['window'], hip['polyorder'], hip['mode'],
-            )
-            reg_good &= hp_good
-
-        reg_trans = None
-        if use_recon:
-            recon = spio.recon_path_for(path)
-            trans_obs = None
-            if recon is not None:
-                try:
-                    trans_obs = spio.read_transmission(
-                        recon, dom['wave_min'], dom['wave_max'], pad_kms=pad)
-                except Exception as exc:                # noqa: BLE001
-                    # an unreadable partner must not end a 700-file run. It
-                    # happens: on a cloud-synced directory a file can be a
-                    # placeholder that materialises as garbage, which astropy
-                    # reports as "No SIMPLE card found"
-                    msg = ('cannot read {} ({}); telluric weight left'
-                           ' at 1')
-                    margs = [os.path.basename(recon), exc]
-                    log(msg.format(*margs), 'warn')
-            if trans_obs is None:
-                if recon is None:
-                    msg = ('no recon partner for {}; telluric weight'
-                           ' left at 1')
-                    margs = [meta['filename']]
-                    log(msg.format(*margs), 'warn')
-                n_missing_recon += 1
-                reg_trans = np.ones(n_pixels)
-            else:
-                finite_trans = np.isfinite(trans_obs)
-                reg_trans, trans_good = prep.register(
-                    wave, np.where(finite_trans, trans_obs, 1.0),
-                    finite_trans, berv, target, grid,
-                    spline_order=reg['spline_order'],
-                    mask_threshold=reg['mask_threshold'],
-                )
-                reg_trans = np.where(trans_good, reg_trans, 0.0)
-
-        reg_good &= np.isfinite(reg_sigma) & (reg_sigma > 0)
-        coadd.add(label, reg_values[None, :], reg_sigma[None, :],
-                  None if reg_trans is None else reg_trans[None, :],
-                  reg_good[None, :], meta)
-        n_used += 1
-
-    if n_rejected:
-        msg = '{} spectra failed the quality cuts: {}'
-        margs = [n_rejected, _reasons(reasons)]
-        log(msg.format(*margs), 'warn')
-    if n_missing_recon:
-        msg = '{} spectra had no recon partner'
-        margs = [n_missing_recon]
-        log(msg.format(*margs), 'warn')
-    data, sigma, trans, meta_table = coadd.result()
-    _require_rows(config, n_used, coadd.n_groups, len(files), reasons,
-                  own_fit)
-    msg = 'kept {} / {} spectra -> {} cube rows'
-    margs = [n_used, len(files), data.shape[0]]
-    log(msg.format(*margs), 'value')
-    return grid, data, sigma, trans, meta_table
 
 
 #: the template's name, next to the cube
@@ -1487,7 +1310,7 @@ def build_weights(config: Dict[str, Any], grid: np.ndarray,
         # be set aside is the pixel whose noise exceeds what the photons
         # explain, not the one that is simply dark.
         #
-        # sigma is the photon sigma of the log-flux (preprocess.photon_sigma),
+        # sigma is the photon sigma of the log-flux (tfits.resample_exposure),
         # so 1/sigma IS the local SNR, and the threshold reads as an SNR.
         #
         # WHAT A CLIP ON DEPTH COSTS (weights.ln_clip_low, the alternative

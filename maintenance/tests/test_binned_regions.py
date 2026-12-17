@@ -66,7 +66,7 @@ def test_binned_plot_bands_exist(instrument, source, klass):
 
 
 def test_espresso_halves_follow_its_9111_pixels():
-    inst = _inst(select.InstDict['ESPRESSO']['None'])
+    inst = _inst(select.InstDict['ESPRESSO']['ESO'])
     binned = inst.get_binned_parameters()
     assert binned['region_names'] == ['', '_0-4555', '_4555-9111']
     assert _regions_of(binned, 9000) == ['', '_4555-9111']

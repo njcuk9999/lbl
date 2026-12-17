@@ -34,7 +34,8 @@ from lbl.pca2d.logger import log  # noqa: E402
 from lbl.pca2d.twoframe import (carried_means, fit_means,  # noqa: E402
                                 fit_templates, mean_rows)
 from lbl.pca2d.grids import parse_window, pixel_shift, window_block
-from lbl.pca2d.plotting import live_mask, sample_source_file, window_parity
+from lbl.pca2d.plotting import (live_mask, sample_source_file,
+                                source_config, window_parity)
 from lbl.pca2d.twoframe import (LanczosShifter, cube_grid, load_cube,
                                 row_parity, star_model)
 
@@ -73,6 +74,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     templates = fit_templates(fit, meta, dim_rows, grid.size)
     # for windows an order overlap covers twice, see window_parity
     sample_path = sample_source_file(args.cube, meta)
+    sample_config = source_config(args.cube)
     names = ([str(value_it) for value_it in fit['filename']]
              if 'filename' in fit.files else [])
     pages = [parse_window(spec) for spec in args.windows]
@@ -130,7 +132,8 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
             # In an order overlap both parities cover the window, one near its
             # order's middle and one at an edge. Draw the middle one, so the
             # page is not a picture of the worse of two measurements.
-            own, off, n_cov = (window_parity(centre, sample_path)
+            own, off, n_cov = (window_parity(centre, sample_path,
+                                             sample_config)
                                 if sample_path else (None, float('nan'), 0))
             if (own is not None and n_cov > 1
                     and (covers & (parity == own)).any()):

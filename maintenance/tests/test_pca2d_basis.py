@@ -110,13 +110,10 @@ def test_the_grid_of_a_run_is_checked_before_it_runs(tmp_path):
     grid, _ = _fake_run(str(run))
     loaded = basis.Basis(basis.save(str(run), 'b', str(tmp_path), ['A', 'B']))
     domain = dict(wave0=965.0, dv=0.5, wave_min=965.0,
-                  wave_max=grid[-1] * (1 + 1e-12), smart_dv=False,
-                  grid_source='magic')
+                  wave_max=grid[-1] * (1 + 1e-12), smart_dv=False)
     assert loaded.check_domain(domain) is True
-    # dv measured from the spectra, or the grid of an s1d: only the fit can
-    #   tell
+    # dv measured from the spectra: only the fit can tell
     assert loaded.check_domain(dict(domain, smart_dv=True)) is False
-    assert loaded.check_domain(dict(domain, grid_source='native')) is False
     with pytest.raises(base_classes.LblPCA2DException,
                        match='THE BASIS MUST BE REBUILT'):
         loaded.check_domain(dict(domain, wave_max=grid[-1] * 1.0001))

@@ -16,6 +16,7 @@ import numpy as np
 import wget
 from astropy import constants
 from astropy import units as uu
+from astropy.coordinates import AltAz, EarthLocation, SkyCoord
 from astropy.table import Table
 from scipy import stats
 from scipy.stats import pearsonr
@@ -2205,6 +2206,30 @@ def combine_rv_headers(headers: Dict[str, List[Any]],
 # =============================================================================
 # Define compil functions
 # =============================================================================
+def _computed_airmass(rjd: float, ra_deg: float, dec_deg: float,
+                      site_name: str) -> float:
+    """The airmass (sec z) at an exposure's RJD, for a target at (ra_deg,
+    dec_deg) [J2000, deg] seen from `site_name` (an astropy site, the
+    instrument's EARTH_LOCATION). NaN when the geometry cannot be built
+    (an unresolved site, or below the horizon).
+
+    Used only when the header does not carry an airmass of its own
+    (rdb_columns' KW_AIRMASS): every instrument's RA/Dec and site are
+    enough to recover it, so a missing AIRMASS keyword is not a reason to
+    leave the column empty.
+    """
+    try:
+        site = EarthLocation.of_site(site_name)
+        obstime = Time(float(rjd) - 0.5, format='mjd')
+        target = SkyCoord(ra=float(ra_deg) * uu.deg,
+                          dec=float(dec_deg) * uu.deg)
+        altaz = target.transform_to(AltAz(obstime=obstime, location=site))
+        secz = float(1.0 / np.cos(np.radians(90.0 - altaz.alt.deg)))
+        return secz if np.isfinite(secz) and secz > 0 else np.nan
+    except Exception:                                         # noqa: BLE001
+        return np.nan
+
+
 def make_rdb_table(inst: InstrumentsType, rdbfile: str,
                    lblrvfiles: np.ndarray, plot_dir: str
                    ) -> Tuple[Dict[str, Any], Dict[str, Tuple[Any, str]]]:
@@ -2266,6 +2291,14 @@ def make_rdb_table(inst: InstrumentsType, rdbfile: str,
     rdb_dict['rjd'] = np.zeros_like(lblrvfiles, dtype=float)
     rdb_dict['vrad'] = np.zeros_like(lblrvfiles, dtype=float)
     rdb_dict['svrad'] = np.zeros_like(lblrvfiles, dtype=float)
+    # BERV and AIRMASS, under ONE name whatever the instrument: every class
+    #   reads them differently (KW_BERV, KW_AIRMASS), and the raw header_keys
+    #   loop below would otherwise write each under its own literal FITS
+    #   keyword (HIERARCH ESO QC BERV, HIERARCH TNG DRS BERV...), which is
+    #   why the report used to carry its own list of alternatives
+    #   (report.series.BERV/AIRMASS) instead of reading one column
+    rdb_dict['BERV'] = np.zeros_like(lblrvfiles, dtype=float)
+    rdb_dict['AIRMASS'] = np.zeros_like(lblrvfiles, dtype=float)
     rdb_dict['d2v'] = np.zeros_like(lblrvfiles, dtype=float)
     rdb_dict['sd2v'] = np.zeros_like(lblrvfiles, dtype=float)
     rdb_dict['d3v'] = np.zeros_like(lblrvfiles, dtype=float)
@@ -2416,6 +2449,28 @@ def make_rdb_table(inst: InstrumentsType, rdbfile: str,
         del rvtable, rvhdr
 
     # -------------------------------------------------------------------------
+    # the target's RA/Dec [deg], for AIRMASS when no header carries one:
+    # resolved AT MOST ONCE, the first time a row actually needs it (most
+    # instruments write their own AIRMASS, so most runs never ask SIMBAD at
+    # all), not up front - a test double standing in for `inst` need not
+    # carry EARTH_LOCATION or a resolvable OBJECT_SCIENCE if nothing ever
+    # calls for the fallback
+    # -------------------------------------------------------------------------
+    radec_cache: Dict[str, Any] = {}
+
+    def target_radec() -> Optional[Tuple[float, float]]:
+        if 'value' not in radec_cache:
+            from lbl.core import simbad
+            value = None
+            try:
+                found = simbad.resolve(inst.params['OBJECT_SCIENCE'])
+                if found is not None:
+                    value = (float(found['ra']), float(found['dec']))
+            except Exception:                                # noqa: BLE001
+                value = None
+            radec_cache['value'] = value
+        return radec_cache['value']
+    # -------------------------------------------------------------------------
     # Loop around lbl rv files
     # -------------------------------------------------------------------------
     # log progress
@@ -2431,12 +2486,47 @@ def make_rdb_table(inst: InstrumentsType, rdbfile: str,
         rvtable, rvhdr = inst.load_lblrv_file(lblrvfiles[row])
         # store the berv value for each file
         berv[row] = inst.get_berv(rvhdr)
+        # one BERV column, whatever the instrument (see rdb_dict['BERV']
+        #   above): the actual observer BERV of the exposure, for the
+        #   report's own diagnostics (page_berv, page_sequence) - NOT
+        #   `berv[row]` above, which is zero on a barycentric grid
+        #   (get_berv: what is left to apply to reach the star frame) and
+        #   would make every point of those pages share one BERV. Exactly
+        #   one of get_berv/get_berv_transmission carries the header's
+        #   BERV, so their sum is instrument-agnostic (readers.observer_berv
+        #   does the same, for PCA2D's river plots)
+        rdb_dict['BERV'][row] = (berv[row]
+                                 + inst.get_berv_transmission(rvhdr))
         # fix header (instrument specific)
         rvhdr = inst.fix_lblrv_header(rvhdr)
         # fill rjd value
         rdb_dict['rjd'][row] = inst.get_rjd_value(rvhdr)
         # fill in plot date
         rdb_dict['plot_date'][row] = inst.get_plot_date(rvhdr)
+        # ---------------------------------------------------------------------
+        # one AIRMASS column, whatever the instrument: the header's own
+        #   (KW_AIRMASS, through this class, the first candidate present
+        #   when it names several), else computed from the target's RA/Dec
+        #   and the site, at this exposure's RJD (_computed_airmass)
+        # ---------------------------------------------------------------------
+        airmass_keys = inst.params.get('KW_AIRMASS')
+        airmass_keys = (airmass_keys if isinstance(airmass_keys, (list, tuple))
+                       else [airmass_keys]) if airmass_keys else []
+        airmass = np.nan
+        for airmass_key in airmass_keys:
+            if airmass_key and airmass_key in rvhdr:
+                found_airmass = rvhdr.get_hkey(airmass_key, required=False)
+                if found_airmass is not None and np.isfinite(
+                        float(found_airmass)):
+                    airmass = float(found_airmass)
+                    break
+        site = inst.params.get('EARTH_LOCATION')
+        if not np.isfinite(airmass) and site:
+            radec = target_radec()
+            if radec is not None:
+                airmass = _computed_airmass(rdb_dict['rjd'][row], radec[0],
+                                            radec[1], site)
+        rdb_dict['AIRMASS'][row] = airmass
         # add keys to rdb_headers
         rdb_headers, rdb_comments = add_to_rv_headers(rdb_headers, rdb_comments,
                                                       rvhdr)

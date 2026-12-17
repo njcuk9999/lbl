@@ -83,6 +83,21 @@ if __name__ == "__main__":
     rparams['SKIP_LBL_MASK'] = {SKIP_LBL_MASK}
     rparams['SKIP_LBL_COMPUTE'] = {SKIP_LBL_COMPUTE}
     rparams['SKIP_LBL_COMPILE'] = {SKIP_LBL_COMPILE}
+
+    # -------------------------------------------------------------------------
+    # injection test: Keplerian signals added to the BERV
+    # -------------------------------------------------------------------------
+
+    # one list per key, one entry per signal: K [m/s], period [d],
+    # phase at BJD 2460000.0 from the inferior conjunction, eccentricity,
+    # omega [deg]; known=True puts them among the star's known planets,
+    # which the template follows with PLANETS. Each target is measured as
+    # <target>_inj, a folder of links to its spectra; LBL and PCA2D add
+    # the signals to their BERV (lbl.science.injection), and the report
+    # says what was recovered of them
+    # rparams['FAKE_KEPLERIAN'] = dict(k=[100.0], period=[35.0], phase=[0.0],
+    #                                  e=[0.1], omega=[90.0])
+
     # -------------------------------------------------------------------------
     # PCA2D precleaning (optional, off unless uncommented)
     # -------------------------------------------------------------------------

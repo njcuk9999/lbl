@@ -813,6 +813,18 @@ params.set(key='PLANETS', value=False, source=__NAME__,
            desc='template on BERV + the Keplerian velocity of the known '
                 'companions of the star, if the planet catalogs have them',
            dtype=bool)
+# an injection test (lbl.science.injection): Keplerian signals added to the
+#   BERV, a dict with one list per key and one entry per signal: k [m/s],
+#   period [d], phase (at BJD 2460000.0 from the inferior conjunction),
+#   e, omega [deg] and optionally known (True puts the signal among the
+#   star's known planets, which the template follows with PLANETS). Each
+#   target is then measured as <target>_inj. None for no injection. Set in
+#   the wrap (lbl_wrap), which uses it and does not pass it to the recipes
+params.set(key='FAKE_KEPLERIAN', value=None, source=__NAME__,
+           desc='an injection test: Keplerian signals added to the BERV, a '
+                'dict of lists (k, period, phase, e, omega, known), one '
+                'entry per signal (None for no injection)',
+           dtype=dict)
 # the star's velocity changes little over its spectra: True takes it as
 #   constant, and the template is made in one pass on BERV alone. Right for
 #   a star whose velocity varies by less than MAX_CONVERGENCE_TEMPLATE_RV
@@ -928,6 +940,15 @@ for _name, _dtype in (('FWHM', float), ('NITER', int), ('CLIP', float),
 #    instrument. The wavelength domain is the instrument's own
 #    (wavemin / wavemax), its resolving power is APPROX_RESOLUTION, and the
 #    photometric bands are those of lbl.core.astro that overlap the domain.
+
+# The PCA2D precleaning of a run: a dict of PCA2D's settings (at least
+#    n_star and n_earth, every key in lbl/doc/PCA2D.md), or None (or False)
+#    for no precleaning. Set in the wrap (lbl_wrap), which uses it and does
+#    not pass it to the recipes
+params.set(key='PCA2D', value=None, source=__NAME__,
+           desc='the PCA2D precleaning: a dict of its settings (n_star, '
+                'n_earth, ... see lbl/doc/PCA2D.md), None for none',
+           dtype=dict)
 # How PCA2D reads the spectra: 'tfits' for APERO t.fits, which PCA2D reads
 #    itself with the extensions of PCA2D_TFITS_EXTENSIONS because they carry
 #    the telluric transmission and the sky that this class does not return;

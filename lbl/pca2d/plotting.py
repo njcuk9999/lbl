@@ -19,8 +19,10 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import matplotlib
-from .logger import log
 import numpy as np
+
+from lbl.core.base_classes import LblPCA2DException
+from .logger import log
 
 NAN_COLOUR = '#ffd400'      # banana
 
@@ -73,50 +75,28 @@ def live_mask(weights: np.ndarray,
     return drop_isolated(np.asarray(weights) > 0, window)
 
 
-def order_bounds(path: str) -> Tuple[np.ndarray, np.ndarray]:
+def order_bounds(path: str, config: Optional[Dict[str, Any]] = None
+                 ) -> Tuple[np.ndarray, np.ndarray]:
     """(lo, hi) in nm for every order of a file's wavelength extension.
 
     One row per order, in the order the extension stores them, which is the
     same counting the cube uses: its builder assigns `parity = order % 2`, so
     the index returned here maps straight onto a cube row's parity. An order
     with no finite wavelength comes back as NaN rather than raising.
+
+    Read through `config` (the cube's own, `source_config`), the same
+    native/bridged choice (`readers.reads_natively`) the cube itself was
+    built with - never a format or instrument this module guesses on its
+    own. Without `config` (no cube to read one from) nothing is drawn.
     """
-    import numpy as np
+    from . import readers as _readers
 
-    from .io import robust_open
-    from .tfits import extensions_for
-
-    try:
-        with robust_open(path) as hdulist:
-            # NOT a hardcoded extension name, for the reason given above
-            _, e_wave, _, _ = extensions_for(hdulist)
-            wave = np.asarray(hdulist[e_wave].data, dtype=float)
-    except Exception:                                         # noqa: BLE001
-        # A SPECTRUM THAT IS NOT AN APERO t.fits HAS NO SUCH EXTENSION. Had
-        # this stopped here, the parity would never be chosen and the two
-        # parities would stay stacked on the same page, two different sets
-        # of orders side by side. So this goes through LBL's class, which
-        # can read any instrument, exactly as the cube read it.
-        from astropy.io import fits
-
-        from . import readers as _readers
-        name = str(fits.getheader(path).get('INSTRUME', '')).strip().upper()
-        # THE SOURCE IS MEASURED, NOT GUESSED. An instrument can have several
-        # reading classes, and they do not read the same file: one wants
-        # header polynomials that this file does not have. So the ones LBL
-        # declares are tried and the first that returns a grid is kept,
-        # which is also the only way to know it without the run's
-        # configuration.
-        wave = None
-        for source in _readers.sources_of(name):
-            try:
-                wave = np.atleast_2d(np.asarray(
-                    _readers.read(path, name, source)['wave'], dtype=float))
-                break
-            except Exception:                                 # noqa: BLE001
-                continue
-        if wave is None:
-            raise
+    if config is None:
+        raise LblPCA2DException(
+            '{0}: order_bounds needs the cube\'s own configuration to'
+            ' know how to read it'.format(path))
+    payload = _readers.read_any(path, config)
+    wave = np.atleast_2d(np.asarray(payload['wave'], dtype=float))
     wave = np.where(np.isfinite(wave) & (wave > 0), wave, np.nan)
     low_nm = np.full(wave.shape[0], np.nan)
     high_nm = np.full(wave.shape[0], np.nan)
@@ -128,7 +108,8 @@ def order_bounds(path: str) -> Tuple[np.ndarray, np.ndarray]:
 
 
 def window_parity(
-        wavelength_nm: float, path: str
+        wavelength_nm: float, path: str,
+        config: Optional[Dict[str, Any]] = None
 ) -> Tuple[Optional[int], float, int]:
     """Which order parity owns a wavelength where two orders overlap.
 
@@ -151,7 +132,7 @@ def window_parity(
     sharpens a figure, it does not gate one.
     """
     try:
-        low_nm, high_nm = order_bounds(path)
+        low_nm, high_nm = order_bounds(path, config)
     except Exception:                                         # noqa: BLE001
         return None, float('nan'), 0
     return parity_from_bounds(wavelength_nm, low_nm, high_nm)
@@ -277,7 +258,7 @@ def water_column(filenames: Sequence[Any], source_dir: Optional[str],
     return out
 
 
-def _source_config(cube_path: str) -> Optional[Dict[str, Any]]:
+def source_config(cube_path: str) -> Optional[Dict[str, Any]]:
     """The configuration the cube stage dropped into its cache directory,
     so anything downstream can recover the source folder and the
     instrument without being told twice. None if the file is absent."""
@@ -296,10 +277,10 @@ def _source_config(cube_path: str) -> Optional[Dict[str, Any]]:
 
 def source_directory(cube_path: str) -> Optional[str]:
     """Where the t.fits behind a cube live, per the config the build copied
-    in (_source_config). Returns None if the file is absent, in which case
+    in (source_config). Returns None if the file is absent, in which case
     the water row is simply omitted rather than the whole matrix failing.
     """
-    cfg = _source_config(cube_path)
+    cfg = source_config(cube_path)
     if cfg is None:
         return None
     try:
@@ -322,7 +303,7 @@ def ancillary_table(
     """(labels, values) for every ancillary quantity that varies.
 
     `cube_path` is the cube's cache directory, read again for its own
-    config (_source_config) to know the instrument the water row needs;
+    config (source_config) to know the instrument the water row needs;
     None (the figure that has no cube of its own, only a fit) simply
     omits that row.
     """
@@ -342,7 +323,7 @@ def ancillary_table(
             if np.isfinite(col).sum() > 10 and np.nanstd(col) > 0:
                 labels.append(label)
                 values.append(col)
-    config = _source_config(cube_path) if cube_path else None
+    config = source_config(cube_path) if cube_path else None
     water = water_column(filenames, source_dir, config)
     if np.isfinite(water).sum() > 10:
         labels.append('water ({0})'.format(WATER_KEY))

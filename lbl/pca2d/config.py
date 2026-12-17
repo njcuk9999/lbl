@@ -102,8 +102,7 @@ DEFAULTS = {
         'workers': 4,
         # The SHAPE of the spectra (PCA2D_INPUT_FORMAT), not how they are
         # read: 'tfits', 's2d' and 'e2ds' are all order-by-order (one row
-        # per order; cube._build_tfits); 's1d' is already stitched onto one
-        # grid (cube._build_s1d). Every shape is read through the
+        # per order; cube._build_tfits). Every shape is read through the
         # instrument's LBL class (readers.read: load_science_file,
         # get_wave_solution, load_blaze_from_science), whatever instrument
         # or pipeline it is: PCA2D knows nothing instrument-specific. The
@@ -180,15 +179,6 @@ DEFAULTS = {
         # nm, the instrument's domain (wavemin and wavemax of its LBL class)
         'wave_min': None,
         'wave_max': None,
-        'grid_source': 'magic',      # 'magic'  = build the log-uniform
-                                     #            grid from wave0 + dv
-                                     #            below (the only option
-                                     #            that works for t.fits,
-                                     #            which carry no common
-                                     #            grid)
-                                     # 'native' = recycle the grid
-                                     #            stored in the first
-                                     #            s1d_v file
         # nm, anchor of the magic grid: a whole number of nm at or below the
         # instrument's wave_min (Instrument.pca2d_settings)
         'wave0': None,
@@ -265,14 +255,6 @@ DEFAULTS = {
         'polyorder': 2,
         'mode': 'divide',            # 'divide'  -> y = ln(f / lowpass(f))
                                      # 'log_sub' -> y = ln(f) - lowpass(ln f)
-        'frame': 'target',           # s1d only: apply before ('observer') or
-                                     # after ('target') the BERV registration.
-                                     # 'target', because the high-pass against
-                                     # a template needs the common grid.
-                                     # t.fits always filters on the
-                                     # destination grid, per order -- the
-                                     # native sampling is not uniform in
-                                     # velocity.
         # THE HIGH-PASS ON THE RESIDUAL TO THE TEMPLATE rather than on the
         # spectrum. A savgol run over a whole spectrum is pulled down by
         # every deep line, and when a telluric sweeps across the core of a
@@ -352,8 +334,8 @@ DEFAULTS = {
         'ln_clip_high': None,        # y above this -> zero weight
                                      # (None = keep)
         'sigma_floor_frac': 0.0,     # add this (in ln units) in quadrature
-        'telluric_mode': 'recon',        # 'recon'     = the paired
-                                         #               *_s1d_v_recon_A.fits
+        'telluric_mode': 'recon',        # 'recon'     = the t.fits's own
+                                         #               Recon extension
                                          # 'from_data' = airmass regression
                                          # 'file'      = external model
                                          # 'none'      = no telluric weighting
@@ -847,10 +829,6 @@ def resolve_smart_dv(cfg: Dict[str, Any]) -> Dict[str, Any]:
 
     value = cfg['domain'].get('smart_dv')
     if not value:
-        return cfg
-    if cfg['domain'].get('grid_source', 'magic') == 'native':
-        log("domain.smart_dv is ignored with grid_source 'native': the grid"
-            " comes from the file and brings its own step", 'warn')
         return cfg
     step = measure_pixel_dv(spectra_dir(cfg),
                             cfg['input'].get('pattern') or '*.fits', cfg)

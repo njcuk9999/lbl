@@ -58,7 +58,7 @@ from lbl.pca2d.grids import (log_shift, parse_window,  # noqa: E402
 from lbl.pca2d.plotting import (rows_of,  # noqa: F401
                                 live_mask, nan_cmap,  # noqa: E402
                                 raw_log_flux_window, sample_source_file,
-                                window_parity, NAN_COLOUR)
+                                source_config, window_parity, NAN_COLOUR)
 from lbl.pca2d.twoframe import (LanczosShifter, cube_grid,  # noqa: E402
                                 fit_means, fit_weight_settings, load_cube,
                                 mean_rows, row_parity, star_model,
@@ -605,6 +605,7 @@ def load_context(cube: str, fit_path: str,
                         if 'n_exposures' in getattr(meta, 'colnames', [])
                         else np.ones(dim_rows)),
             'sample_path': sample_source_file(cube, meta, source_dir),
+            'sample_config': source_config(cube),
             'source_dir': source_dir, 'correct': correct,
             'clip': dict(clip) if clip_tests(clip) else None}
 
@@ -674,7 +675,8 @@ def draw_window(ctx: Dict, centre: float, width: float,
     wavelength = win_grid[win]
     cover = np.isfinite(home['given'][:, win]).sum(axis=1) / win.sum()
     keep = cover > 0.5 * max(cover.max(), 1e-9)
-    own, off, ncov = (window_parity(centre, ctx['sample_path'])
+    own, off, ncov = (window_parity(centre, ctx['sample_path'],
+                                    ctx['sample_config'])
                       if ctx['sample_path'] else (None, float('nan'), 0))
     # Where two orders reach this window, keep the one whose middle it
     # sits nearest: the other measures the same wavelengths at an order

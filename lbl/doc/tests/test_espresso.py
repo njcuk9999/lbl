@@ -23,6 +23,7 @@ working = '/scratch3/lbl/data/espresso/'
 keyword_args = dict()
 # add keyword arguments
 keyword_args['INSTRUMENT'] = 'ESPRESSO'
+keyword_args['DATA_SOURCE'] = 'DACE'
 keyword_args['DATA_DIR'] = working
 keyword_args['DATA_TYPE'] = 'SCIENCE'
 keyword_args['INPUT_FILE'] = 'ES*.fits'

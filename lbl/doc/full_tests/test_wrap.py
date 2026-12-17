@@ -10,6 +10,9 @@ Last updated 2023-06-08
 """
 import argparse
 import os
+import subprocess
+import sys
+from concurrent.futures import ProcessPoolExecutor, as_completed
 
 from lbl import base
 from lbl import lbl_wrap
@@ -20,6 +23,14 @@ from lbl import lbl_wrap
 # Define path containing test files
 #    requires: all_lbl_tests.tar  (contact Etienne Artigau for this file)
 TEST_PATH = '/scratch3/lbl/data/test/'
+
+# How many instruments to run at once, when more than one is asked for
+# (main): each runs in its own subprocess (this script, one instrument),
+# so one that hangs or crashes never holds up or takes down the others.
+# A single instrument (--instruments one_name) always runs directly, with
+# its output live on the console, never through this. Overridden with
+# --ncores on the command line.
+NCORES = 4
 
 # define which instruments to test (using functions in this module)
 INSTRUMENTS = [
@@ -86,8 +97,10 @@ def carmenes_vis():
     rparams['SKIP_LBL_MASK'] = True
     rparams['SKIP_LBL_COMPUTE'] = True
     rparams['SKIP_LBL_COMPILE'] = True
+    # injection test: Keplerian signals added to the BERV
+    rparams['FAKE_KEPLERIAN'] = {'k': [100.0], 'period': [35.0], 'phase': [0.0], 'e': [0.1], 'omega': [90.0]}
     # the pca2d precleaning, nominal settings (PCA2D.md)
-    rparams['PCA2D'] = dict(n_star=1)
+    rparams['PCA2D'] = dict(n_star=1, n_earth=2)
     rparams['SKIP_LBL_PCA2D'] = True
     # return parameters
     return rparams
@@ -98,7 +111,7 @@ def espresso():
     rparams = dict()
     # LBL parameters
     rparams['INSTRUMENT'] = 'ESPRESSO'
-    rparams['DATA_SOURCE'] = 'None'
+    rparams['DATA_SOURCE'] = 'DACE'
     rparams['DATA_DIR'] = os.path.join(TEST_PATH, 'ESPRESSO')
     rparams['DATA_TYPES'] = ['SCIENCE']
     rparams['OBJECT_SCIENCE'] = ['LHS1140']
@@ -116,8 +129,10 @@ def espresso():
     rparams['SKIP_LBL_MASK'] = True
     rparams['SKIP_LBL_COMPUTE'] = True
     rparams['SKIP_LBL_COMPILE'] = True
+    # injection test: Keplerian signals added to the BERV
+    rparams['FAKE_KEPLERIAN'] = {'k': [100.0], 'period': [35.0], 'phase': [0.0], 'e': [0.1], 'omega': [90.0]}
     # the pca2d precleaning, nominal settings (PCA2D.md)
-    rparams['PCA2D'] = dict(n_star=1)
+    rparams['PCA2D'] = dict(n_star=1, n_earth=2)
     rparams['SKIP_LBL_PCA2D'] = True
     # return parameters
     return rparams
@@ -146,8 +161,10 @@ def harps_orig():
     rparams['SKIP_LBL_MASK'] = True
     rparams['SKIP_LBL_COMPUTE'] = True
     rparams['SKIP_LBL_COMPILE'] = True
+    # injection test: Keplerian signals added to the BERV
+    rparams['FAKE_KEPLERIAN'] = {'k': [100.0], 'period': [35.0], 'phase': [0.0], 'e': [0.1], 'omega': [90.0]}
     # the pca2d precleaning, nominal settings (PCA2D.md)
-    rparams['PCA2D'] = dict(n_star=1)
+    rparams['PCA2D'] = dict(n_star=1, n_earth=2)
     rparams['SKIP_LBL_PCA2D'] = True
     # return parameters
     return rparams
@@ -175,8 +192,10 @@ def harps_eso():
     rparams['SKIP_LBL_MASK'] = True
     rparams['SKIP_LBL_COMPUTE'] = True
     rparams['SKIP_LBL_COMPILE'] = True
+    # injection test: Keplerian signals added to the BERV
+    rparams['FAKE_KEPLERIAN'] = {'k': [100.0], 'period': [35.0], 'phase': [0.0], 'e': [0.1], 'omega': [90.0]}
     # the pca2d precleaning, nominal settings (PCA2D.md)
-    rparams['PCA2D'] = dict(n_star=1)
+    rparams['PCA2D'] = dict(n_star=1, n_earth=2)
     rparams['SKIP_LBL_PCA2D'] = True
     # return parameters
     return rparams
@@ -205,8 +224,10 @@ def nirps_ha_apero():
     rparams['SKIP_LBL_MASK'] = True
     rparams['SKIP_LBL_COMPUTE'] = True
     rparams['SKIP_LBL_COMPILE'] = True
+    # injection test: Keplerian signals added to the BERV
+    rparams['FAKE_KEPLERIAN'] = {'k': [100.0], 'period': [35.0], 'phase': [0.0], 'e': [0.1], 'omega': [90.0]}
     # the pca2d precleaning, nominal settings (PCA2D.md)
-    rparams['PCA2D'] = dict(n_star=1, n_earth=7)
+    rparams['PCA2D'] = dict(n_star=1, n_earth=2)
     rparams['SKIP_LBL_PCA2D'] = True
     # return parameters
     return rparams
@@ -235,8 +256,10 @@ def nirps_he_apero():
     rparams['SKIP_LBL_MASK'] = True
     rparams['SKIP_LBL_COMPUTE'] = True
     rparams['SKIP_LBL_COMPILE'] = True
+    # injection test: Keplerian signals added to the BERV
+    rparams['FAKE_KEPLERIAN'] = {'k': [100.0], 'period': [35.0], 'phase': [0.0], 'e': [0.1], 'omega': [90.0]}
     # the pca2d precleaning, nominal settings (PCA2D.md)
-    rparams['PCA2D'] = dict(n_star=1, n_earth=7)
+    rparams['PCA2D'] = dict(n_star=1, n_earth=2)
     rparams['SKIP_LBL_PCA2D'] = True
     # return parameters
     return rparams
@@ -265,8 +288,10 @@ def nirps_ha_eso():
     rparams['SKIP_LBL_MASK'] = True
     rparams['SKIP_LBL_COMPUTE'] = True
     rparams['SKIP_LBL_COMPILE'] = True
+    # injection test: Keplerian signals added to the BERV
+    rparams['FAKE_KEPLERIAN'] = {'k': [100.0], 'period': [35.0], 'phase': [0.0], 'e': [0.1], 'omega': [90.0]}
     # the pca2d precleaning, nominal settings (PCA2D.md)
-    rparams['PCA2D'] = dict(n_star=1, n_earth=7)
+    rparams['PCA2D'] = dict(n_star=1, n_earth=2)
     rparams['SKIP_LBL_PCA2D'] = True
     # return parameters
     return rparams
@@ -295,8 +320,10 @@ def nirps_he_eso():
     rparams['SKIP_LBL_MASK'] = True
     rparams['SKIP_LBL_COMPUTE'] = True
     rparams['SKIP_LBL_COMPILE'] = True
+    # injection test: Keplerian signals added to the BERV
+    rparams['FAKE_KEPLERIAN'] = {'k': [100.0], 'period': [35.0], 'phase': [0.0], 'e': [0.1], 'omega': [90.0]}
     # the pca2d precleaning, nominal settings (PCA2D.md)
-    rparams['PCA2D'] = dict(n_star=1, n_earth=7)
+    rparams['PCA2D'] = dict(n_star=1, n_earth=2)
     rparams['SKIP_LBL_PCA2D'] = True
     # return parameters
     return rparams
@@ -325,8 +352,10 @@ def spirou_apero():
     rparams['SKIP_LBL_MASK'] = True
     rparams['SKIP_LBL_COMPUTE'] = True
     rparams['SKIP_LBL_COMPILE'] = True
+    # injection test: Keplerian signals added to the BERV
+    rparams['FAKE_KEPLERIAN'] = {'k': [100.0], 'period': [35.0], 'phase': [0.0], 'e': [0.1], 'omega': [90.0]}
     # the pca2d precleaning, nominal settings (PCA2D.md)
-    rparams['PCA2D'] = dict(n_star=1)
+    rparams['PCA2D'] = dict(n_star=1, n_earth=2)
     rparams['SKIP_LBL_PCA2D'] = True
     # return parameters
     return rparams
@@ -354,8 +383,10 @@ def spirou_cadc():
     rparams['SKIP_LBL_MASK'] = True
     rparams['SKIP_LBL_COMPUTE'] = True
     rparams['SKIP_LBL_COMPILE'] = True
+    # injection test: Keplerian signals added to the BERV
+    rparams['FAKE_KEPLERIAN'] = {'k': [100.0], 'period': [35.0], 'phase': [0.0], 'e': [0.1], 'omega': [90.0]}
     # the pca2d precleaning, nominal settings (PCA2D.md)
-    rparams['PCA2D'] = dict(n_star=1)
+    rparams['PCA2D'] = dict(n_star=1, n_earth=2)
     rparams['SKIP_LBL_PCA2D'] = True
     # return parameters
     return rparams
@@ -384,8 +415,10 @@ def harpsn_orig():
     rparams['SKIP_LBL_MASK'] = True
     rparams['SKIP_LBL_COMPUTE'] = True
     rparams['SKIP_LBL_COMPILE'] = True
+    # injection test: Keplerian signals added to the BERV
+    rparams['FAKE_KEPLERIAN'] = {'k': [100.0], 'period': [35.0], 'phase': [0.0], 'e': [0.1], 'omega': [90.0]}
     # the pca2d precleaning, nominal settings (PCA2D.md)
-    rparams['PCA2D'] = dict(n_star=1)
+    rparams['PCA2D'] = dict(n_star=1, n_earth=2)
     rparams['SKIP_LBL_PCA2D'] = True
     # return parameters
     return rparams
@@ -413,8 +446,10 @@ def harpsn_eso():
     rparams['SKIP_LBL_MASK'] = True
     rparams['SKIP_LBL_COMPUTE'] = True
     rparams['SKIP_LBL_COMPILE'] = True
+    # injection test: Keplerian signals added to the BERV
+    rparams['FAKE_KEPLERIAN'] = {'k': [100.0], 'period': [35.0], 'phase': [0.0], 'e': [0.1], 'omega': [90.0]}
     # the pca2d precleaning, nominal settings (PCA2D.md)
-    rparams['PCA2D'] = dict(n_star=1)
+    rparams['PCA2D'] = dict(n_star=1, n_earth=2)
     rparams['SKIP_LBL_PCA2D'] = True
     # return parameters
     return rparams
@@ -443,8 +478,10 @@ def maroonx_b():
     rparams['SKIP_LBL_MASK'] = True
     rparams['SKIP_LBL_COMPUTE'] = True
     rparams['SKIP_LBL_COMPILE'] = True
+    # injection test: Keplerian signals added to the BERV
+    rparams['FAKE_KEPLERIAN'] = {'k': [100.0], 'period': [35.0], 'phase': [0.0], 'e': [0.1], 'omega': [90.0]}
     # the pca2d precleaning, nominal settings (PCA2D.md)
-    rparams['PCA2D'] = dict(n_star=1)
+    rparams['PCA2D'] = dict(n_star=1, n_earth=2)
     rparams['SKIP_LBL_PCA2D'] = True
     # return parameters
     return rparams
@@ -473,8 +510,10 @@ def maroonx_r():
     rparams['SKIP_LBL_MASK'] = True
     rparams['SKIP_LBL_COMPUTE'] = True
     rparams['SKIP_LBL_COMPILE'] = True
+    # injection test: Keplerian signals added to the BERV
+    rparams['FAKE_KEPLERIAN'] = {'k': [100.0], 'period': [35.0], 'phase': [0.0], 'e': [0.1], 'omega': [90.0]}
     # the pca2d precleaning, nominal settings (PCA2D.md)
-    rparams['PCA2D'] = dict(n_star=1)
+    rparams['PCA2D'] = dict(n_star=1, n_earth=2)
     rparams['SKIP_LBL_PCA2D'] = True
     # return parameters
     return rparams
@@ -503,8 +542,10 @@ def sophie():
     rparams['SKIP_LBL_MASK'] = True
     rparams['SKIP_LBL_COMPUTE'] = True
     rparams['SKIP_LBL_COMPILE'] = True
+    # injection test: Keplerian signals added to the BERV
+    rparams['FAKE_KEPLERIAN'] = {'k': [100.0], 'period': [35.0], 'phase': [0.0], 'e': [0.1], 'omega': [90.0]}
     # the pca2d precleaning, nominal settings (PCA2D.md)
-    rparams['PCA2D'] = dict(n_star=1)
+    rparams['PCA2D'] = dict(n_star=1, n_earth=2)
     rparams['SKIP_LBL_PCA2D'] = True
     # return parameters
     return rparams
@@ -515,7 +556,7 @@ def coralie():
     rparams = dict()
     # LBL parameters
     rparams['INSTRUMENT'] = 'CORALIE'
-    rparams['DATA_SOURCE'] = 'None'
+    rparams['DATA_SOURCE'] = 'ORIG'
     rparams['DATA_DIR'] = os.path.join(TEST_PATH, 'CORALIE')
     rparams['DATA_TYPES'] = ['SCIENCE']
     rparams['OBJECT_SCIENCE'] = ['HD114082']
@@ -533,8 +574,10 @@ def coralie():
     rparams['SKIP_LBL_MASK'] = True
     rparams['SKIP_LBL_COMPUTE'] = True
     rparams['SKIP_LBL_COMPILE'] = True
+    # injection test: Keplerian signals added to the BERV
+    rparams['FAKE_KEPLERIAN'] = {'k': [100.0], 'period': [35.0], 'phase': [0.0], 'e': [0.1], 'omega': [90.0]}
     # the pca2d precleaning, nominal settings (PCA2D.md)
-    rparams['PCA2D'] = dict(n_star=1)
+    rparams['PCA2D'] = dict(n_star=1, n_earth=2)
     rparams['SKIP_LBL_PCA2D'] = True
     # return parameters
     return rparams
@@ -561,8 +604,10 @@ def expres():
     rparams['SKIP_LBL_MASK'] = True
     rparams['SKIP_LBL_COMPUTE'] = True
     rparams['SKIP_LBL_COMPILE'] = True
+    # injection test: Keplerian signals added to the BERV
+    rparams['FAKE_KEPLERIAN'] = {'k': [100.0], 'period': [35.0], 'phase': [0.0], 'e': [0.1], 'omega': [90.0]}
     # the pca2d precleaning, nominal settings (PCA2D.md)
-    rparams['PCA2D'] = dict(n_star=1)
+    rparams['PCA2D'] = dict(n_star=1, n_earth=2)
     rparams['SKIP_LBL_PCA2D'] = True
     # return parameters
     return rparams
@@ -590,8 +635,10 @@ def harpsn_essp():
     rparams['SKIP_LBL_MASK'] = True
     rparams['SKIP_LBL_COMPUTE'] = True
     rparams['SKIP_LBL_COMPILE'] = True
+    # injection test: Keplerian signals added to the BERV
+    rparams['FAKE_KEPLERIAN'] = {'k': [100.0], 'period': [35.0], 'phase': [0.0], 'e': [0.1], 'omega': [90.0]}
     # the pca2d precleaning, nominal settings (PCA2D.md)
-    rparams['PCA2D'] = dict(n_star=1)
+    rparams['PCA2D'] = dict(n_star=1, n_earth=2)
     rparams['SKIP_LBL_PCA2D'] = True
     # return parameters
     return rparams
@@ -619,8 +666,10 @@ def harps_essp():
     rparams['SKIP_LBL_MASK'] = True
     rparams['SKIP_LBL_COMPUTE'] = True
     rparams['SKIP_LBL_COMPILE'] = True
+    # injection test: Keplerian signals added to the BERV
+    rparams['FAKE_KEPLERIAN'] = {'k': [100.0], 'period': [35.0], 'phase': [0.0], 'e': [0.1], 'omega': [90.0]}
     # the pca2d precleaning, nominal settings (PCA2D.md)
-    rparams['PCA2D'] = dict(n_star=1)
+    rparams['PCA2D'] = dict(n_star=1, n_earth=2)
     rparams['SKIP_LBL_PCA2D'] = True
     # return parameters
     return rparams
@@ -648,8 +697,10 @@ def expres_essp():
     rparams['SKIP_LBL_MASK'] = True
     rparams['SKIP_LBL_COMPUTE'] = True
     rparams['SKIP_LBL_COMPILE'] = True
+    # injection test: Keplerian signals added to the BERV
+    rparams['FAKE_KEPLERIAN'] = {'k': [100.0], 'period': [35.0], 'phase': [0.0], 'e': [0.1], 'omega': [90.0]}
     # the pca2d precleaning, nominal settings (PCA2D.md)
-    rparams['PCA2D'] = dict(n_star=1)
+    rparams['PCA2D'] = dict(n_star=1, n_earth=2)
     rparams['SKIP_LBL_PCA2D'] = True
     # return parameters
     return rparams
@@ -677,8 +728,43 @@ def neid_essp():
     rparams['SKIP_LBL_MASK'] = True
     rparams['SKIP_LBL_COMPUTE'] = True
     rparams['SKIP_LBL_COMPILE'] = True
+    # injection test: Keplerian signals added to the BERV
+    rparams['FAKE_KEPLERIAN'] = {'k': [100.0], 'period': [35.0], 'phase': [0.0], 'e': [0.1], 'omega': [90.0]}
     # the pca2d precleaning, nominal settings (PCA2D.md)
-    rparams['PCA2D'] = dict(n_star=1)
+    rparams['PCA2D'] = dict(n_star=1, n_earth=2)
+    rparams['SKIP_LBL_PCA2D'] = True
+    # return parameters
+    return rparams
+
+
+# TODO: Not working yet, need to fix the ESPADONS data and blaze file
+def espadons_cadc():
+    # set up parameters
+    rparams = dict()
+    # LBL parameters
+    rparams['INSTRUMENT'] = 'ESPADONS'
+    rparams['DATA_SOURCE'] = 'CADC'
+    rparams['DATA_DIR'] = os.path.join(TEST_PATH, 'ESPADONS-cadc')
+    rparams['DATA_TYPES'] = ['SCIENCE']
+    rparams['OBJECT_SCIENCE'] = ['HD10700']
+    rparams['OBJECT_COMPARISON'] = ['HD10700']
+    rparams['OBJECT_TEFF'] = [3228]
+    rparams['BLAZE_FILE'] = None
+    rparams['BLAZE_CORRECTED'] = False
+    # what to run and skip if already on disk
+    rparams['RUN_LBL_TELLUCLEAN'] = True
+    rparams['RUN_LBL_TEMPLATE'] = True
+    rparams['RUN_LBL_MASK'] = True
+    rparams['RUN_LBL_COMPUTE'] = True
+    rparams['RUN_LBL_COMPILE'] = True
+    rparams['SKIP_LBL_TEMPLATE'] = True
+    rparams['SKIP_LBL_MASK'] = True
+    rparams['SKIP_LBL_COMPUTE'] = True
+    rparams['SKIP_LBL_COMPILE'] = True
+    # injection test: Keplerian signals added to the BERV
+    rparams['FAKE_KEPLERIAN'] = {'k': [100.0], 'period': [35.0], 'phase': [0.0], 'e': [0.1], 'omega': [90.0]}
+    # the pca2d precleaning, nominal settings (PCA2D.md)
+    rparams['PCA2D'] = dict(n_star=1, n_earth=2)
     rparams['SKIP_LBL_PCA2D'] = True
     # return parameters
     return rparams
@@ -694,15 +780,66 @@ def get_args():
     """
     parser = argparse.ArgumentParser(description='Run LBL tests')
     parser.add_argument('--instruments', type=str, default=None,
-                        help='Instrument(s) to run (comma separated list)',
-                        choices=INSTRUMENTS)
+                        help='Instrument(s) to run (comma separated list);'
+                             ' all of them, in parallel, when not given')
     # add test path
     parser.add_argument('--testpath', type=str, default=TEST_PATH,
                         help='Path to test data')
+    # add number of cores (instruments run at once)
+    parser.add_argument('--ncores', type=int, default=NCORES,
+                        help='How many instruments to run at once, each in '
+                             'its own subprocess, when more than one is '
+                             'asked for (default: {0})'.format(NCORES))
     # parse arguments
     args = parser.parse_args()
     # return arguments
     return args
+
+
+def _run_single(instrument: str) -> None:
+    """Run one instrument's wrap directly, in this process, its output
+    live on the console (main's single-instrument case; also what each
+    subprocess of the parallel case runs, one instrument at a time)."""
+    # get rparams
+    try:
+        rparams = eval(instrument)()
+    except Exception as _:
+        msg = 'No Instrument definition for {0}. Skipping'
+        print(msg.format(instrument))
+        return
+    # make sure we have instrument available
+    if rparams['INSTRUMENT'] not in base.INSTRUMENTS:
+        msg = 'Instrument {0} not available. Skipping'
+        print(msg.format(rparams['INSTRUMENT']))
+        return
+    # make sure we have instrument
+    if not os.path.exists(rparams['DATA_DIR']):
+        msg = 'Instrument directory for {0} missing. Skipping'
+        print(msg.format(instrument))
+        return
+    # ---------------------------------------------------------------------
+    # Run the wrapper code using the above settings
+    # ---------------------------------------------------------------------
+    # override global params
+    for key in GLOBAL:
+        rparams[key] = GLOBAL[key]
+    # run main
+    lbl_wrap(rparams)
+
+
+def _run_in_subprocess(instrument: str, testpath: str, log_dir: str):
+    """One instrument, in its own process: this script, asked for that one
+    instrument alone, its output captured whole to <log_dir>/<name>.log
+    rather than interleaved with every other instrument's on the console.
+
+    :return: (instrument, returncode, log_path)
+    """
+    log_path = os.path.join(log_dir, '{0}.log'.format(instrument))
+    cmd = [sys.executable, os.path.abspath(__file__),
+          '--instruments', instrument, '--testpath', testpath]
+    with open(log_path, 'w', encoding='utf-8') as handle:
+        result = subprocess.run(cmd, stdout=handle, stderr=subprocess.STDOUT)
+    return instrument, result.returncode, log_path
 
 
 def main():
@@ -716,33 +853,36 @@ def main():
     if os.path.exists(args.testpath):
         global TEST_PATH
         TEST_PATH = args.testpath
-    # loop around instruments
-    for instrument in instruments:
-        # get rparams
-        try:
-            rparams = eval(instrument)()
-        except Exception as _:
-            msg = 'No Instrument definition for {0}. Skipping'
-            print(msg.format(instrument))
-            continue
-        # make sure we have instrument available
-        if rparams['INSTRUMENT'] not in base.INSTRUMENTS:
-            msg = 'Instrument {0} not available. Skipping'
-            print(msg.format(rparams['INSTRUMENT']))
-            continue
-        # make sure we have instrument
-        if not os.path.exists(rparams['DATA_DIR']):
-            msg = 'Instrument directory for {0} missing. Skipping'
-            print(msg.format(instrument))
-            continue
-        # ---------------------------------------------------------------------
-        # Run the wrapper code using the above settings
-        # ---------------------------------------------------------------------
-        # override global params
-        for key in GLOBAL:
-            rparams[key] = GLOBAL[key]
-        # run main
-        lbl_wrap(rparams)
+    # one instrument: run here, directly, with live output - no subprocess,
+    # no log file, exactly as running this script always has
+    if len(instruments) == 1:
+        _run_single(instruments[0])
+        return
+    # several instruments: one subprocess each, up to --ncores at a time, so
+    # a slow one (PCA2D on a large domain) does not hold up the others and
+    # a crash in one does not stop the rest
+    log_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                           'test_wrap_logs')
+    os.makedirs(log_dir, exist_ok=True)
+    workers = max(1, min(args.ncores, len(instruments)))
+    msg = 'running {0} instruments, {1} at a time; logs in {2}'
+    print(msg.format(len(instruments), workers, log_dir))
+    results = []
+    with ProcessPoolExecutor(max_workers=workers) as pool:
+        futures = {pool.submit(_run_in_subprocess, name, TEST_PATH, log_dir):
+                  name for name in instruments}
+        for future in as_completed(futures):
+            name, code, log_path = future.result()
+            results.append((name, code, log_path))
+            status = 'ok' if code == 0 else 'FAILED (exit {0})'.format(code)
+            print('{0:<20} {1}  ({2})'.format(name, status, log_path))
+    failed = [result for result in results if result[1] != 0]
+    print()
+    print('{0}/{1} instruments ok'.format(len(results) - len(failed),
+                                          len(results)))
+    if failed:
+        print('failed: {0}'.format(
+            ', '.join(result[0] for result in failed)))
 
 
 # =============================================================================

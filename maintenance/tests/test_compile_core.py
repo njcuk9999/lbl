@@ -56,6 +56,12 @@ class SynthInst:
     def get_berv(self, hdr):
         return float(self.berv[hdr['ROW']])
 
+    def get_berv_transmission(self, hdr):
+        # this fake's berv is already the full value (get_berv), not what
+        #   is left to reach the star frame, so its transmission is zero
+        _ = hdr
+        return 0.0
+
     def fix_lblrv_header(self, hdr):
         return hdr
 

@@ -20,12 +20,12 @@ from lbl.instruments import select
 
 #: the classes that have a BJD key
 BJD_CLASSES = [('HARPS', 'ORIG'), ('HARPS', 'ESO'), ('HARPSN', 'ORIG'),
-               ('HARPSN', 'ESO'), ('ESPRESSO', 'None'), ('SOPHIE', 'None'),
-               ('CORALIE', 'None')]
+               ('HARPSN', 'ESO'), ('ESPRESSO', 'ESO'), ('SOPHIE', 'None'),
+               ('CORALIE', 'ORIG')]
 #: from real headers: (MJD-OBS, BJD) of a HARPS, a HARPS-N and an ESPRESSO file
 REAL_TIMES = {('HARPS', 'ORIG'): (53817.03237667, 2453817.53488381),
               ('HARPSN', 'ESO'): (58212.9454282406, 2458213.45542024),
-              ('ESPRESSO', 'None'): (58720.1032638, 2458720.61403175)}
+              ('ESPRESSO', 'ESO'): (58720.1032638, 2458720.61403175)}
 
 
 def _inst(instrument, source='None', **extra):

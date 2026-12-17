@@ -71,7 +71,7 @@ def test_neid_essp_domain_is_neid():
 
 
 def test_coralie_at_la_silla_with_its_own_keys():
-    inst = _inst('CORALIE')
+    inst = _inst('CORALIE', 'ORIG')
     assert inst.params['EARTH_LOCATION'] == 'La Silla Observatory'
     # every header key of the class has the ESO prefix of its DRS
     for key in ('KW_SNR', 'KW_EXT_SNR', 'KW_BERV', 'KW_BJD'):

@@ -682,17 +682,15 @@ class Basis:
         (LblPCA2DException, with the text of grid_problem) when a run of these
         domain settings would make its cube on another grid than the
         basis'. The grid is known in advance only when it is the magic grid
-        of a given dv: when dv is measured from the spectra (domain.smart_dv)
-        or the grid read from an s1d (grid_source 'native'), only the fit
-        can tell.
+        of a given dv: when dv is measured from the spectra (domain.smart_dv),
+        only the fit can tell.
 
         :param domain: dict, PCA2D's domain section as the run resolves it
-                       (wave0, dv, wave_min, wave_max, smart_dv, grid_source)
+                       (wave0, dv, wave_min, wave_max, smart_dv)
 
         :return: bool, True when checked, False when it is left to the fit
         """
-        if (domain.get('smart_dv') or
-                domain.get('grid_source', 'magic') != 'magic'):
+        if domain.get('smart_dv'):
             return False
         keys = ('wave0', 'dv', 'wave_min', 'wave_max')
         if any(domain.get(key) is None for key in keys):

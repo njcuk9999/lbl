@@ -92,11 +92,10 @@ general:
     # reads an unquoted 1220:4 as the base-60 number 73204.
 
   domain:
-    grid_source: magic      # lambda_i = wave0 * exp(i * dv / c). On a
-                            # log-uniform grid a Doppler shift is a pure
-                            # translation, which is what lets the star basis be
-                            # carried into each exposure's frame by an exact
-                            # operator instead of an interpolation.
+    # the grid is log-uniform, lambda_i = wave0 * exp(i * dv / c): a Doppler
+    # shift on it is a pure translation, which is what lets the star basis
+    # be carried into each exposure's frame by an exact operator instead of
+    # an interpolation.
     smart_dv: false         # WHERE dv COMES FROM. false: the number below.
                             # true: the data, and THE NUMBER BELOW IS NOT USED,
                             # whatever it says. It is measured as the finest

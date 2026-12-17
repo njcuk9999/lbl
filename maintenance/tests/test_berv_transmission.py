@@ -14,7 +14,7 @@ from lbl.core import base_classes, io, parameters
 from lbl.instruments import select
 
 #: the classes whose wave grid is barycentric (get_berv returns zero)
-BARYCENTRIC = [('HARPS', 'ESO'), ('HARPSN', 'ESO'), ('ESPRESSO', 'None'),
+BARYCENTRIC = [('HARPS', 'ESO'), ('HARPSN', 'ESO'), ('ESPRESSO', 'ESO'),
                ('NIRPS_HA', 'ESO'), ('NIRPS_HE', 'ESO')]
 
 

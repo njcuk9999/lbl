@@ -214,36 +214,6 @@ def telluric_ramp(transmission: np.ndarray, t_zero: float = 0.5,
     return np.where(np.isfinite(transmission), ramp, 0.0)
 
 
-def photon_sigma(flux: np.ndarray, s1d_weight: np.ndarray, snr_band: float,
-                 snr_pixel_scale: float = 1.0) -> np.ndarray:
-    """Per-pixel sigma of the log flux, from a photon-noise model.
-
-    An s1d whose eflux column carries no usable error (all zeros) leaves the
-    noise to be reconstructed. The number of detected photons in an s1d bin
-    scales as flux * weight (the weight column is the accumulated blaze
-    contribution), so
-        sigma_ln = sigma_flux / flux ∝ 1 / sqrt(flux * weight).
-    The proportionality constant is fixed per spectrum by forcing the median
-    sigma_ln over the band to equal 1 / (snr_band * snr_pixel_scale), using the
-    per-order extraction SNR from the header. This gets the pixel-to-pixel and
-    the spectrum-to-spectrum weighting right; only the absolute chi2 scale is
-    arbitrary, and PCA does not care about that.
-    """
-    counts = (np.asarray(flux, dtype=np.float64)
-             * np.asarray(s1d_weight, dtype=np.float64))
-    counts = np.where(np.isfinite(counts) & (counts > 0), counts, np.nan)
-    with np.errstate(invalid="ignore", divide="ignore"):
-        shape = 1.0 / np.sqrt(counts)
-    reference = np.nanmedian(shape)
-    if not np.isfinite(reference) or reference <= 0:
-        return np.full(counts.shape, np.nan)
-    if not np.isfinite(snr_band) or snr_band <= 0:
-        target = 1.0
-    else:
-        target = 1.0 / (snr_band * snr_pixel_scale)
-    return shape * (target / reference)
-
-
 def running_abs_diff(values: np.ndarray, good: np.ndarray,
                      box: int) -> np.ndarray:
     """Boxcar mean of |y[i] - y[i-1]|, over `box` pixels, ignoring gaps.

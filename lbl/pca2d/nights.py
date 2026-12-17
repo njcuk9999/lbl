@@ -184,12 +184,27 @@ def _stacked(cube: str) -> bool:
             and int(max(meta['n_exposures'])) > 1)
 
 
-def _stamp_from_header(path: str,
-                       extension: int) -> Optional[_dt.datetime]:
-    """The UT start of an exposure from its headers: DATE-OBS (or DATE_OBS)
-    of the extension given, else of the primary header (APERO writes it in
-    every extension of a t.fits, ESO in the primary header of an S2D
-    alone), else their MJD-OBS; None when none says it."""
+def _stamp_from_header(path: str, extension: int,
+                       inst: Any = None) -> Optional[_dt.datetime]:
+    """The UT start of an exposure from its headers, through the
+    instrument's own class when one is given (load_header_keys,
+    KW_MJDATE - the same mapping readers.read uses, a BJD brought back to
+    an MJD above 2.4e6 days): DATE-OBS (or DATE_OBS) of the extension
+    given, else of the primary header (APERO writes it in every extension
+    of a t.fits, ESO in the primary header of an S2D alone), else their
+    MJD-OBS, only when `inst` is not given or does not have it.
+    None when nothing says it."""
+    if inst is not None:
+        try:
+            key = inst.params.get('KW_MJDATE')
+            mjd = (float(inst.load_header_keys(path, [key]).get(key))
+                  if key else np.nan)
+            if np.isfinite(mjd):
+                if mjd > 2.4e6:
+                    mjd -= 2400000.5
+                return _dt.datetime(1858, 11, 17) + _dt.timedelta(days=mjd)
+        except Exception:                                  # noqa: BLE001
+            pass
     headers = []
     for ext in dict.fromkeys((extension, 0)):
         try:
@@ -214,8 +229,19 @@ def _stamp_from_header(path: str,
     return None
 
 
-def header_bjd(path: str) -> Optional[float]:
-    """The exposure's BJD, from its headers, or None."""
+def header_bjd(path: str, inst: Any = None) -> Optional[float]:
+    """The exposure's BJD, from its headers, through the instrument's own
+    class when one is given (load_header_keys, KW_BJD), else by the
+    generic scan below. None when neither finds it."""
+    if inst is not None:
+        try:
+            key = inst.params.get('KW_BJD')
+            value = (float(inst.load_header_keys(path, [key]).get(key))
+                     if key else None)
+            if value is not None and np.isfinite(value):
+                return value
+        except Exception:                                  # noqa: BLE001
+            pass
     try:
         with fits.open(path) as hdulist:
             for hdu in hdulist[:2]:
@@ -233,7 +259,8 @@ def header_bjd(path: str) -> Optional[float]:
 
 def frame_bervs(
         files: List[str], bervs: Sequence[Optional[float]], orbits: Any,
-        velocities: Optional[Dict[str, float]] = None
+        velocities: Optional[Dict[str, float]] = None,
+        inst: Any = None
 ) -> Sequence[Optional[float]]:
     """The BERVs as the star's frame sees them: composed with the star's
     velocity, a free fit's (registration.velocities, by file name) or that
@@ -254,7 +281,7 @@ def frame_bervs(
         if name in velocities:
             vstar = float(velocities[name])
         else:
-            bjd = header_bjd(path) if orbits else None
+            bjd = header_bjd(path, inst) if orbits else None
             if bjd is None:
                 out.append(berv)
                 continue
@@ -355,7 +382,7 @@ def group_files(
         bundle: Optional[Dict[str, float]] = None, orbits: Any = None,
         velocities: Optional[Dict[str, float]] = None,
         berv_of: Optional[Callable[[str], float]] = None,
-        longitude: Optional[float] = None
+        longitude: Optional[float] = None, inst: Any = None
 ) -> Tuple[List[str], List[str]]:
     """Sort files chronologically and label each with its output group.
 
@@ -367,7 +394,11 @@ def group_files(
     (split_nights), by the star's frame when the star has `orbits`
     (frame_bervs). The BERV of a file is `berv_of(path)`, in km/s: the
     observer's, from LBL's instrument profile (readers.file_observer_berv),
-    never read here from the headers.
+    never read here from the headers. `inst` is only used by the fallback
+    that reads a header when a filename carries no timestamp
+    (_stamp_from_header, header_bjd via frame_bervs): the instrument's own
+    KW_MJDATE/KW_BJD, read through its class, rather than a generic
+    DATE-OBS/MJD-OBS/BJD scan.
     """
     if stack and longitude is None:
         raise LblPCA2DException(
@@ -383,7 +414,7 @@ def group_files(
             ' headers instead', 'warn')
         for index_it in missing:
             stamps[index_it] = _stamp_from_header(
-                files[index_it], extension)
+                files[index_it], extension, inst)
 
     known = [index_it for index_it, stamp_it in enumerate(stamps)
              if stamp_it is not None]
@@ -423,7 +454,7 @@ def group_files(
                     "input.bundle_berv: LBL's instrument profile gives "
                     f'no BERV for {sum(bad)} file(s), first '
                     f'{files[bad.index(True)]}')
-            bervs = frame_bervs(files, bervs, orbits, velocities)
+            bervs = frame_bervs(files, bervs, orbits, velocities, inst)
         labels = split_nights(stamps, labels, bundle, bervs)
         n_groups = len(set(labels))
         joined = ', '.join(f'{setting_name} {setting_value:g}'

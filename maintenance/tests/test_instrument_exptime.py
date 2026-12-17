@@ -33,7 +33,7 @@ def test_exposure_time_is_not_a_time_key(instrument, source, klass):
 
 @pytest.mark.parametrize('instrument,source', [('HARPS', 'ESO'),
                                                ('HARPSN', 'ESO'),
-                                               ('ESPRESSO', 'None')])
+                                               ('ESPRESSO', 'ESO')])
 def test_exposure_time_of_the_eso_format(instrument, source):
     """Real HARPS-N and ESPRESSO S2D files have EXPTIME in seconds (900.0)"""
     klass = select.InstDict[instrument][source]

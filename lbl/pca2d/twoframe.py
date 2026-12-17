@@ -1426,9 +1426,8 @@ def row_parity(meta: Table, n_rows: int) -> np.ndarray:
     """Which half of the echellogram each cube row came from.
 
     A t.fits cube carries two rows per exposure, the even orders and the odd
-    ones. An s1d cube, or any cube without a `parity` column, has one row per
-    exposure; those get a single group, so everything downstream can be
-    written once.
+    ones. Any cube without a `parity` column has one row per exposure; those
+    get a single group, so everything downstream can be written once.
     """
     if 'parity' in getattr(meta, 'colnames', []):
         return np.asarray(meta['parity'], dtype=int)

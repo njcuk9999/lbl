@@ -1917,3 +1917,111 @@ one); harpsn_essp/expres_essp (still only a timeout in my own 900s test
 cap, not a code issue).
 
 Nothing has been committed.
+
+## Clearing Post-NeilMerge.md's remaining items (2026-12-17)
+
+Worked through `lbl/doc/Post-NeilMerge.md` item by item, per Neil's
+decisions on each:
+
+- **ESPRESSO split into `Espresso_ESO`/`Espresso_DACE`**, mirroring
+  `Harps`/`Harps_ORIG`/`Harps_ESO`/`Harps_ESSP` exactly: a shared,
+  unregistered base class (`Espresso`, now takes an optional `name` like
+  `Harps` does) with the ESO/DACE difference narrowed to exactly one
+  line each (`PCA2D_INPUT_PATTERN`: `'*_S2D_A.fits'` vs
+  `'ES_S2DA_*.fits'`) - every other header key already works for both,
+  confirmed by reading a real DACE test file's header directly (DACE
+  reprocesses with the same `HIERARCH ESO QC`/`PRO` pipeline keywords).
+  **CORALIE's `'None'` source renamed to `'ORIG'`** (per Neil: an
+  instrument with more than one source must name every one of them,
+  never leave one as the unnamed default) - added as a rule to
+  `apero.lbl.instructions.md` in the apero-drs-spirou-08XXX agent rules,
+  with the `Harps`/`Espresso` pattern as the template for a future
+  two-source instrument.
+  `select.py`'s `InstDict`/`InstrumentsType`/`InstrumentsList` updated;
+  every `(INSTRUMENT, 'None')` call site across `test_wrap*.py`,
+  `blaze_wrap.py`, `lbl/doc/tests/`, `lbl/doc/old_examples/`'s demo
+  comments, and `maintenance/tests/` (`test_instrument_times.py`,
+  `test_instrument_identity.py`, `test_berv_transmission.py`,
+  `test_binned_regions.py`, `test_instrument_exptime.py`,
+  `test_no_blaze_corr.py`) found by grep and updated to the new names
+  (most test parametrizations iterate `select.InstDict` dynamically and
+  needed no change at all; only the few hardcoded `'None'` literals did).
+  `espresso` (DACE mode, the actual test fixture) and `coralie` (ORIG)
+  both re-run end to end: exit 0 (ESPRESSO needed an 1800s cap in this
+  harness - large full-domain line count, not a bug - confirmed to
+  finish cleanly).
+- **MaroonX's `load_blaze_from_science`** was a stub
+  (`raise self._not_implemented(...)`); implemented per Neil's hint
+  ("look at how blaze is used elsewhere for maroonx, I think it's always
+  via inst methods") by tracing `lbl_compute.py`: MaroonX's blaze is
+  always resolved through the filename-based `load_blaze` +
+  `Instrument.blaze_path` (default blaze fallback, warning, or a clear
+  error - already correct and shared with every other instrument), never
+  through a header-named file the way FITS instruments do. The new
+  implementation is three lines: resolve `self.params['BLAZE_FILE']`
+  through `blaze_path`, call the existing `load_blaze`. Confirmed on
+  `maroonx_b`: the "no blaze file, taken as 1" warning is gone, PCA2D
+  now corrects with the real blaze shape.
+- **`nights.py`'s `_stamp_from_header`/`header_bjd`** now take an
+  optional `inst` and prefer `inst.load_header_keys` with the
+  instrument's own `KW_MJDATE`/`KW_BJD`, falling back to the previous
+  generic `DATE-OBS`/`MJD-OBS`/`BJD` scan only when `inst` is `None`.
+  Threaded through `group_files` -> `frame_bervs`, and from `cube.py`'s
+  `_build_tfits` (the one active caller after the s1d removal below) via
+  `readers.profile_of(config)`.
+- **`plotting.py`'s `order_bounds`** no longer opens the file as raw
+  FITS and guesses the instrument from its `INSTRUME` header key on
+  failure. It now takes the cube's own `config` (via a new, promoted
+  `plotting.source_config`, the `_source_config` helper from the
+  `water_column` fix renamed since it is now used outside this module
+  too) and reads through `readers.read_any` unconditionally - raises
+  clearly when no config is available rather than guessing. `window_parity`
+  and its two callers (`figures/sequence.py`, `figures/sample_before_after.py`)
+  updated to carry `config` alongside the sample path they already carried.
+- **The retired `s1d` reading path removed, not left refusing**, per
+  Neil ("remove them, don't keep them for legacy"):
+  `lbl/pca2d/io.py` trimmed from a 222-line APERO-s1d-specific reader
+  down to its three genuinely generic helpers (`header_float`,
+  `robust_open`, `find_spectra`); `cube.py`'s `_build_s1d` (165 lines),
+  `FLAT_FORMATS`, and the dispatch branch for it deleted; `destination_grid`
+  simplified to the one remaining `'magic'` grid path (the `'native'`
+  s1d-grid-recycling branch and its `files` parameter removed);
+  `config.py`'s now-dead `domain.grid_source` and `highpass.frame` keys
+  (confirmed nothing reads `highpass['frame']` anywhere in the surviving
+  code) removed from `DEFAULTS`, `nominal.yaml`, and `basis.py`'s
+  `check_domain`; the now-orphaned `preprocess.photon_sigma` (its only
+  caller was `_build_s1d`) removed; stale comments in `cube.py`'s module
+  docstring and a `telluric_mode: 'recon'` comment that still described
+  the old `*_s1d_v_recon_A.fits` convention instead of the t.fits Recon
+  extension the live code actually reads corrected. One test
+  (`test_pca2d_basis.py::test_the_grid_of_a_run_is_checked_before_it_runs`)
+  explicitly exercised the removed `grid_source='native'` branch and was
+  updated, not reverted.
+- **`report/series.py`'s `BERV`/`AIRMASS` header-name alias-tuple
+  duplication removed**, per Neil ("use the inst keywords to access
+  these, not duplicate; if AIRMASS is absent calculate it from date,
+  ra/dec and lat/long, at the rdb-writing stage"). `general.make_rdb_table`
+  (`lbl/science/general.py`) now writes two canonical columns, `'BERV'`
+  and `'AIRMASS'`, in addition to the existing raw-header-key columns
+  `rdb_columns()` already produces: `BERV` reuses the already-computed,
+  already-agnostic `inst.get_berv(rvhdr)`; `AIRMASS` tries the header's
+  own `KW_AIRMASS` (handling an instrument whose value is a list of
+  candidate keywords, e.g. ESPRESSO's four telescopes), and when that is
+  genuinely absent, computes it from the target's RA/Dec (SIMBAD,
+  `lbl.core.simbad.resolve`, already used elsewhere in `report/` for the
+  systemic velocity - same network-optional, gracefully-degrading
+  pattern) and the exposure's RJD at the instrument's `EARTH_LOCATION`
+  site (`astropy.coordinates.AltAz`, a plain sec-z airmass; new helper
+  `general._computed_airmass`). `report/series.py`'s `BERV`/`AIRMASS`
+  are now plain strings (`'BERV'`, `'AIRMASS'`) instead of alias tuples;
+  every caller (`figures.py`, `stats.py`) was already written against
+  `series.column`/equality checks and needed no change.
+
+Full suite re-run after every item above: **794-802 passed** (the count
+moves only because the ESPRESSO split added parametrized test instances
+that already iterate `select.InstDict` dynamically), **1 pre-existing
+failure** (`pyvo` missing), unchanged throughout. Full `test_wrap.py`
+sweep of all 20 instruments re-run from a clean state after the whole
+set of changes (see the session's final report for the result).
+
+Nothing has been committed.

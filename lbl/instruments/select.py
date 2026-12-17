@@ -53,7 +53,7 @@ LblException = base_classes.LblException
 InstrumentsType = Union[default.Instrument,
                         spirou.Spirou, spirou.SpirouCADC,
                         harps.Harps_ORIG, harps.Harps_ESO, harps.Harps_ESSP,
-                        espresso.Espresso,
+                        espresso.Espresso_ESO, espresso.Espresso_DACE,
                         carmenes.Carmenes,
                         nirps.NIRPS_HA, nirps.NIRPS_HA_CADC, nirps.NIRPS_HA_ESO,
                         nirps.NIRPS_HE, nirps.NIRPS_HE_CADC, nirps.NIRPS_HE_ESO,
@@ -68,7 +68,7 @@ InstrumentsType = Union[default.Instrument,
 InstrumentsList = (default.Instrument,
                    spirou.Spirou, spirou.SpirouCADC,
                    harps.Harps_ORIG, harps.Harps_ESO, harps.Harps_ESSP,
-                   espresso.Espresso,
+                   espresso.Espresso_ESO, espresso.Espresso_DACE,
                    carmenes.Carmenes,
                    nirps.NIRPS_HA, nirps.NIRPS_HA_CADC, nirps.NIRPS_HA_ESO,
                    nirps.NIRPS_HE, nirps.NIRPS_HE_CADC, nirps.NIRPS_HE_ESO,
@@ -103,7 +103,8 @@ InstDict['HARPS']['ESSP'] = harps.Harps_ESSP
 InstDict['CARMENES'] = dict()
 InstDict['CARMENES']['None'] = carmenes.Carmenes
 InstDict['ESPRESSO'] = dict()
-InstDict['ESPRESSO']['None'] = espresso.Espresso
+InstDict['ESPRESSO']['ESO'] = espresso.Espresso_ESO
+InstDict['ESPRESSO']['DACE'] = espresso.Espresso_DACE
 InstDict['HARPSN'] = dict()
 InstDict['HARPSN']['ORIG'] = harpsn.HarpsN_ORIG
 InstDict['HARPSN']['ESO'] = harpsn.HarpsN_ESO
@@ -114,7 +115,7 @@ InstDict['MAROONX']['BLUE'] = maroonx.MaroonXBlue
 InstDict['SOPHIE'] = dict()
 InstDict['SOPHIE']['None'] = sophie.Sophie
 InstDict['CORALIE'] = dict()
-InstDict['CORALIE']['None'] = coralie.Coralie
+InstDict['CORALIE']['ORIG'] = coralie.Coralie
 InstDict['CORALIE']['DACE'] = coralie.Coralie_DACE
 InstDict['EXPRES'] = dict()
 InstDict['EXPRES']['ORIG'] = expres.Expres
@@ -325,8 +326,10 @@ def load_instrument(args: ParamDict,
     if instrument in InstDict:
         # get the instrument dict
         source_dict = InstDict[instrument]
-        # use the data source to get instance (CORALIE has None, its own
-        #   DRS, and DACE)
+        # use the data source to get instance. An instrument with more
+        #   than one source names every one of them (CORALIE: ORIG, DACE;
+        #   ESPRESSO: ESO, DACE); 'None' is only for an instrument with
+        #   exactly one source, which names none
         if data_source in source_dict:
             # get the instance from the source dictionary
             inst_class = source_dict[data_source]

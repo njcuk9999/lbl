@@ -3,6 +3,9 @@
 # Set instrument name
 INSTRUMENT: ESPRESSO
 
+# Set data source (ESO or DACE)
+DATA_SOURCE: DACE
+
 # Set data directory
 DATA_DIR: /scratch3/lbl/data/espresso/
 
