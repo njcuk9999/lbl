@@ -2557,11 +2557,13 @@ def newest_input(outdir: str, star: str, joint: bool) -> Optional[float]:
 
     Velocities older than that are from a previous fit of the same run name,
     which is what the report says of them at the figures stage of a run
-    done again, before its LBL stage has caught up.
+    done again, before its LBL stage has caught up. No assumption of a file
+    extension: corrected spectra are not always FITS (MaroonX is .hd5), so
+    every file in the folder is timed, not only '*.fits'.
     """
     folder = (os.path.join(outdir, 'corrected', star) if joint
              else os.path.join(outdir, 'corrected'))
-    pattern = os.path.join(folder, '*.fits')
+    pattern = os.path.join(folder, '*')
     times = [os.path.getmtime(path) for path in glob.glob(pattern)]
     fit = os.path.join(outdir, 'fit.npz')
     if os.path.exists(fit):
@@ -2573,26 +2575,40 @@ def newest_input(outdir: str, star: str, joint: bool) -> Optional[float]:
 def first_header(config: Dict, star: str) -> Dict:
     """What one of this star's spectra says of it, as a dictionary, or {}.
 
-    The primary header, and over it the first extension that carries APERO's
-    PP_ keys: the object as APERO's database has it, each value with its
-    source. PP_RV is in m/s whatever its header comment says: a file can
-    label it [km/s] and still hold a star's SIMBAD systemic velocity times a
-    thousand. It is given in km/s as PP_RV_KMS.
+    Read through the instrument's own class (load_header), agnostic of
+    the file's format here, its folder found by the instrument's own
+    pattern (INPUT_FILE), not a hardcoded '*.fits'. Over the plain header,
+    APERO's own PP_ keys when the file carries them (a richer, database
+    view of the object, each value with its source) - an enrichment, not
+    a requirement, since only APERO writes them: every other instrument
+    keeps the plain header. PP_RV is in m/s whatever its header comment
+    says: a file can label it [km/s] and still hold a star's SIMBAD
+    systemic velocity times a thousand. It is given in km/s as PP_RV_KMS.
     """
-    from astropy.io import fits
-
     from .config import spectra_dir
+    from .readers import profile_of
 
+    try:
+        inst = profile_of(config)
+    except Exception:                                          # noqa: BLE001
+        inst = None
+    pattern = (str(inst.params['INPUT_FILE'])
+              if inst is not None and inst.params.get('INPUT_FILE')
+              else '*')
     root = (config.get('input') or {}).get('directory') or ''
     for folder in (os.path.join(root, star), spectra_dir(config)):
-        files = sorted(glob.glob(os.path.join(folder, '*.fits')))
+        files = sorted(glob.glob(os.path.join(folder, pattern)))
         files = [file for file in files
                 if not os.path.basename(file).startswith('.')]
-        if not files:
+        if not files or inst is None:
             continue
         try:
+            out = dict(inst.load_header(files[0]))
+        except Exception:                                      # noqa: BLE001
+            return {}
+        try:
+            from astropy.io import fits
             with fits.open(files[0]) as hdulist:
-                out = dict(hdulist[0].header)
                 for hdu in hdulist[1:]:
                     if 'PP_OBJN' in hdu.header:
                         out.update(dict(hdu.header))
@@ -2600,9 +2616,9 @@ def first_header(config: Dict, star: str) -> Dict:
                         if isinstance(radial_velocity, (int, float)):
                             out['PP_RV_KMS'] = radial_velocity / 1000.0
                         break
-            return out
         except Exception:                                      # noqa: BLE001
-            return {}
+            pass
+        return out
     return {}
 
 

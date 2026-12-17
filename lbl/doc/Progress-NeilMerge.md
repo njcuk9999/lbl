@@ -1791,3 +1791,129 @@ touched - unclear whether real ESPRESSO data also needs the ESO
 convention, so I did not narrow/guess at it). harpsn_essp/expres_essp were
 only ever a timeout in my own test harness, not a code issue - Neil is
 re-running those without a cap.
+
+## Full audit: pca2d and report made completely agnostic (2026-12-16, continued)
+
+Neil's follow-up, broader than the write-back fix: `lbl/pca2d` and
+`lbl/report` must have ZERO instrument-specific logic or format assumption
+of their own anywhere, not just in the read/write path already fixed -
+any instrument-specific behaviour belongs on `lbl/instruments/default.py`
+(with overrides per instrument), never inline in pca2d/report. Explicitly
+exempted: `reconstruct.residual_file`/`write_residuals` (`save_residuals`)
+stays FITS-only, since it is an output artifact like the rdb, not something
+that must round-trip in the instrument's native format - same reasoning as
+`reconstruct.load_model`/`write_fits` (pca2d's own model/basis files,
+never a science file) and `report/main.py`'s `_planets`/`report/figures.py`'s
+`_tapas` (LBL's own template/TAPAS products).
+
+Audited every file in `lbl/pca2d/*.py` and `lbl/report/*.py` (not
+`lbl/recipes/*`, out of scope) for: instrument-name branching, raw
+`fits.open`/hardcoded extension names reading or writing SCIENCE files
+outside the two allowed exceptions (the explicit native/tfits opt-in;
+residuals), and hardcoded `'*.fits'` globs. Fixed every definite violation
+found:
+
+- **`lbl/report/main.py` `_zero_point_figure`** hardcoded a dispatch to
+  `lbl.instruments.espadons.telluric_figure` - the only instrument with no
+  simultaneous reference (FP/drift), needing its own zero-point-from-
+  tellurics fit. Added `Instrument.telluric_zero_point_figure` to
+  `default.py` (returns None: most instruments never reach this page),
+  overridden in `espadons.py` to call the existing module-level function.
+  `main.py` now builds the instrument via `readers.instrument(...)` and
+  calls the method.
+- **`lbl/report/figures.py` `_telluric_pair`** guessed an "ESO S2D" layout
+  (flux in extension 1, wavelength in Angstrom in extension 4) whenever the
+  report was not told the instrument. Removed the guess entirely: without
+  an instrument it now raises (and the panel says so), since a hardcoded
+  layout in `report/` is exactly the thing being eliminated. Updated
+  `test_report_inputs.py` (two tests: the message changed, and the ESO-S2D
+  round-trip test became a test that even a well-formed one is refused
+  without an instrument) and `test_report_tapas.py` (instrument now
+  required to reach the instrument's figure; added a test for the
+  no-instrument/no-figure case).
+- **`lbl/pca2d/lbl.py` `teff_from_header`** opened every science file as
+  raw FITS directly (`robust_open`), unconditionally, for every instrument,
+  to resolve `lbl.teff: auto`. Now takes `inst` and reads through
+  `inst.load_header_keys` (the hook already built for exactly this: "the
+  default extension 0, or every extension a class that needs more overrides
+  it for" - SPIRou already does). `resolve_teff` builds `inst` via
+  `readers.profile_of(config)`.
+- **`lbl/pca2d/plotting.py` `water_column`** hardcoded APERO's `TLPEH2O`
+  keyword and opened the file as raw FITS directly, for the ancillary-
+  correlations diagnostic. Every instrument's class already maps this to
+  `KW_TAU_H2O` (always `'TLPEH2O'` today, but declared per-instrument, not
+  hardcoded here) - `water_column` now takes the run's `config`, builds
+  `inst` via `readers.profile_of`, and reads through
+  `inst.load_header_keys`. `ancillary_table`/`source_directory` extended
+  (new `_source_config` helper, shared) and both call sites in
+  `twoframe.py` updated to pass the cube's own `cube_config.yaml`
+  through.
+- **`lbl/pca2d/figures/telluric_exponents.py` `read_exponents`** already
+  took instrument-mapped keys (`inst.params[name]`) but read them with a
+  bare `fits.getheader` over a hardcoded `'*.fits'` glob. Now takes `inst`
+  and uses `inst.load_header_keys` plus the instrument's own `INPUT_FILE`
+  pattern; `main()` passes the `inst` it already builds. Backward
+  compatible (`inst=None` keeps the old behaviour) since there is no other
+  caller.
+- **`lbl/pca2d/texreport.py` `first_header`** opened the first science
+  file as raw FITS directly over a hardcoded `'*.fits'` glob, for the
+  SIMBAD cross-check. Now globs by the instrument's own `INPUT_FILE`
+  pattern and reads the baseline header through `inst.load_header`; APERO's
+  own richer `PP_*` extension-scan stays as an optional enrichment on top
+  (real APERO-specific keys that only APERO writes, with the plain header
+  as a universal fallback already in place; wrapped so it fails silently
+  rather than breaking a non-FITS file's baseline read). Also fixed
+  `newest_input`'s hardcoded `'*.fits'` timestamp glob to `'*'`.
+- **`lbl/pca2d/basis.py` `write_inputs`** fell back to `tfits.header_snr`
+  (raw APERO header scan) unconditionally whenever a cube's own SNR was
+  missing, regardless of whether the instrument is read natively. Now takes
+  the run's `config`; when the instrument is bridged (the normal, agnostic
+  case) it reads the SNR through `readers.read_any(...)['snr']` instead,
+  falling back to the native reader's `header_snr` only when
+  `reads_natively(config)` is true. `cli.py`'s one caller updated to pass
+  `config=cfg`.
+- **`lbl/pca2d/cli.py` `warn_if_run_exists`**: a cosmetic file count in a
+  "this run already exists" warning hardcoded `'*.fits'`; changed to count
+  every file, consistent with the other glob fixes.
+
+**Confirmed false alarms** (checked, not changed, per the audit): all of
+`lbl/pca2d/readers.py` (the agnostic bridge itself); `reads_natively`
+(the documented, intentional gate); the main correction path in
+`reconstruct.py` (already fixed in the write-back pass); `basis.py`'s own
+`fits.open`/`writeto` calls on its own basis/twoframe files; `lbltemplate.py`
+and `lblscan.py` (LBL's own template/output products, science access
+already through the instrument class); `config.py`'s `'*.fits'` default
+(a schema fallback meant to be overridden by the instrument, not a
+behavioural branch). `lbl/pca2d/plotting.py` `order_bounds`'s "try the
+native extensions, fall back to the bridge on exception" pattern and
+`lbl/report/series.py`'s `BERV`/`AIRMASS` rdb-column alias tuples were
+flagged as borderline (not outright violations - the first degrades
+correctly today, the second matches rdb columns LBL itself wrote, not raw
+files) and left as they are; worth a second look if Neil wants them tidier
+too, but not touched this round.
+
+**Explicitly out of scope, confirmed still vestigial**: the `s1d`/APERO
+`s1d_v` reading path (`lbl/pca2d/io.py`, `cube._build_s1d`) bypasses the
+instrument class entirely, but no current instrument sets
+`PCA2D_INPUT_FORMAT = 's1d'` - unreachable by any instrument today, and
+its own docstring already says the path is "retired" (deliberately left
+refusing rather than removed, so reviving it fails loudly). Not touched.
+
+### Verification
+
+Full suite: **794 passed** (two new tests added), **1 skipped**
+(environmental, unrelated), **1 pre-existing failure**
+(`test_simbad_mirror.py`, `pyvo` missing) - same baseline throughout.
+Full `test_wrap.py` sweep of all 20 instruments re-run after every fix:
+**no regressions** - every instrument that passed before this round still
+does (carmenes_vis, harps_orig, harps_eso, harpsn_orig, harpsn_eso,
+nirps_ha_apero, nirps_he_apero, nirps_ha_eso, nirps_he_eso, spirou_apero,
+spirou_cadc, maroonx_b, maroonx_r, sophie, expres, coralie, harps_essp:
+exit 0). Unchanged, not caused by this round: espresso (the DACE-naming
+mismatch, flagged earlier, not touched); neid_essp (the pre-existing PCA2D
+correction defect for NEID specifically, flagged earlier - confirmed by
+re-checking the traceback is the identical CCF-SNR failure, not a new
+one); harpsn_essp/expres_essp (still only a timeout in my own 900s test
+cap, not a code issue).
+
+Nothing has been committed.

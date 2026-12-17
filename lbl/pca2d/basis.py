@@ -204,23 +204,30 @@ def keep(name: str, data_dir: str, instrument: str = '') -> str:
 
 def write_inputs(cube: str, outdir: str,
                  directories: Optional[List[str]] = None,
-                 extensions: Optional[Dict] = None) -> Optional[str]:
+                 extensions: Optional[Dict] = None,
+                 config: Optional[Dict] = None) -> Optional[str]:
     """
     The input exposures of a fit, one row each, into <outdir>/INPUTS_FILE:
     filename, the cube row it went into (row), bjd, snr (the median of
-    every order's extraction SNR, tfits.exposure_snr) and snr_band. From
-    the cube's members (a cube of bundled nights) or else its rows (one per
-    exposure). An SNR the cube did not keep (one made before it did) is
-    read from the file's header, found in one of `directories`.
+    every order's extraction SNR) and snr_band. From the cube's members (a
+    cube of bundled nights) or else its rows (one per exposure). An SNR
+    the cube did not keep (one made before it did) is read from the
+    file's header, found in one of `directories`: through the instrument's
+    own LBL class (readers.read) when `config` names one and is not read
+    natively, else by the APERO extensions `extensions` names
+    (tfits.header_snr).
 
     :param cube: str, the cube's folder
     :param outdir: str, the fit's folder
     :param directories: list of str, where the input files are
     :param extensions: the instrument's extension names (input.extensions)
+    :param config: the run's configuration (input.format/reader/lbl), for
+                   the agnostic fallback
 
     :return: str, the file written, or None when the cube has no rows
     """
     from .cube import MEMBERS_FILE
+    from . import readers as _readers
     from . import tfits
     meta = Table.read(os.path.join(cube, 'meta.fits'))
     members = os.path.join(cube, MEMBERS_FILE)
@@ -252,12 +259,21 @@ def write_inputs(cube: str, outdir: str,
     if not names:
         return None
     snr = np.array(snr, dtype=float)
+    bridged = config is not None and not _readers.reads_natively(config)
     for missing_it in np.flatnonzero(~np.isfinite(snr)):
         for folder in directories or []:
             path = os.path.join(folder, names[missing_it])
-            if os.path.exists(path):
+            if not os.path.exists(path):
+                continue
+            if bridged:
+                try:
+                    payload = _readers.read_any(path, config)
+                    snr[missing_it] = float(np.nanmedian(payload['snr']))
+                except Exception:                              # noqa: BLE001
+                    pass
+            else:
                 snr[missing_it] = tfits.header_snr(path, extensions)
-                break
+            break
     out = os.path.join(outdir, INPUTS_FILE)
     Table(dict(filename=names, row=rows, bjd=bjd, snr=snr,
                snr_band=np.asarray(band, dtype=float))).write(

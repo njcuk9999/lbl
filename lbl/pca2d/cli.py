@@ -1206,8 +1206,9 @@ def warn_if_run_exists(
         return False
     import datetime as _dt
     when = _dt.datetime.fromtimestamp(os.path.getmtime(fit))
-    dim_count = len(glob.glob(
-        os.path.join(plan['corrdir'], '**', '*.fits'), recursive=True))
+    dim_count = len([path for path in glob.glob(
+        os.path.join(plan['corrdir'], '**', '*'), recursive=True)
+        if os.path.isfile(path)])
 
     wmsg = ('this run already exists: {0} holds a fit from {1}{2}. '
             'Running again overwrites it; --name gives this one a folder '
@@ -1285,7 +1286,8 @@ def run_fit(plan: Dict[str, Any]) -> None:
                if plan.get('members') else [spectra_dir(cfg)])
     try:
         write_inputs(plan['cube'], plan['outdir'], folders,
-                     (cfg.get('input') or {}).get('extensions'))
+                     (cfg.get('input') or {}).get('extensions'),
+                     config=cfg)
     except Exception as exc:
         # noqa: BLE001
         wmsg = ('the fit\'s input exposures could not be listed ({0}: {1}): its'

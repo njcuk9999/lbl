@@ -42,5 +42,16 @@ def test_the_zero_point_figure_is_handed_that_file(tmp_path, monkeypatch):
     def figure(plt, path, tapas_file=None, title=""):
         seen["tapas"] = tapas_file
     monkeypatch.setattr(espadons, "telluric_figure", figure)
-    report_main._zero_point_figure(None, "x.fits", str(tmp_path), "t")
+    report_main._zero_point_figure(None, "x.fits", str(tmp_path), "t",
+                                   instrument="ESPADONS",
+                                   data_source="CADC")
     assert seen["tapas"] == str(models / "tapas_lbl.fits")
+
+
+def test_without_an_instrument_the_zero_point_figure_is_none(tmp_path):
+    """No instrument-shaped guessing: with none given, there is nothing
+    to draw (lbl.instruments.default.Instrument.telluric_zero_point_figure
+    returns None; only an instrument with no simultaneous reference, like
+    ESPaDOnS, overrides it)."""
+    assert report_main._zero_point_figure(None, "x.fits", str(tmp_path),
+                                          "t") is None

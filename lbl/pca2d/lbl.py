@@ -48,7 +48,7 @@ from __future__ import annotations
 
 import os
 import sys
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import yaml
 
@@ -66,26 +66,28 @@ def teff_keys(config: Dict) -> List:
     return list(keys or [])
 
 
-def teff_from_header(path: str, keys: List[str]
+def teff_from_header(path: str, keys: List[str], inst: Any = None
                      ) -> Tuple[Optional[float], Optional[str]]:
-    """(teff, keyword) from the first of `keys` that carries a number."""
-    from .io import robust_open
-
+    """(teff, keyword) from the first of `keys` that carries a number, read
+    by the instrument's own class (load_header_keys: the default extension
+    0, or every extension a class that needs more overrides it for, as
+    SPIRou's t.fits does), agnostic of the file's format here."""
+    if inst is None:
+        return None, None
     try:
-        with robust_open(path) as hdulist:
-            for key in keys:
-                for hdu in hdulist:
-                    value = hdu.header.get(key)
-                    if value in (None, '', 'None'):
-                        continue
-                    try:
-                        number = float(value)
-                    except (TypeError, ValueError):
-                        continue
-                    if number > 0:
-                        return number, key
+        header = inst.load_header_keys(path, keys)
     except Exception:                                         # noqa: BLE001
         return None, None
+    for key in keys:
+        value = header.get(key) if hasattr(header, 'get') else None
+        if value in (None, '', 'None'):
+            continue
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            continue
+        if number > 0:
+            return number, key
     return None, None
 
 
@@ -102,7 +104,14 @@ def resolve_teff(config: Dict,
     """
     asked = (config.get('lbl') or {}).get('teff', 'auto')
     keys = teff_keys(config)
-    header, key = (teff_from_header(files[0], keys) if files
+    inst = None
+    if files and keys:
+        from .readers import profile_of
+        try:
+            inst = profile_of(config)
+        except Exception:                                     # noqa: BLE001
+            inst = None
+    header, key = (teff_from_header(files[0], keys, inst) if files
                    else (None, None))
 
     if isinstance(asked, str) and asked.strip().lower() == 'auto':

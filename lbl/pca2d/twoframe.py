@@ -3560,7 +3560,8 @@ def replot(outdir: str, cube: Optional[str] = None) -> None:
         names = [os.path.basename(str(v)) for v in fit['filename']]
         meta = Table.read(meta_path)
         labels, values = ancillary_table(meta, names,
-                                         source_dir=source_directory(cube))
+                                         source_dir=source_directory(cube),
+                                         cube_path=cube)
         # the cube's rows are not the fit's rows once a quality cut has dropped
         # one, so n_exposures is matched on the file name, the way the
         # ancillary columns just were, and never by position
@@ -4625,7 +4626,7 @@ def main(argv: Optional[List[str]] = None) -> None:
     from .plotting import ancillary_table, source_directory
     anc_labels, anc_values = ancillary_table(
         meta, [os.path.basename(str(v)) for v in meta['filename']],
-        source_dir=source_directory(args.cube))
+        source_dir=source_directory(args.cube), cube_path=args.cube)
 
     mean = means[0] if means.shape[0] == 1 else np.average(
         means, axis=0,

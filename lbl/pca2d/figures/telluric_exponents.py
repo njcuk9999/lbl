@@ -67,20 +67,29 @@ def _first(header: fits.Header,
 
 def read_exponents(
         directory: str, keys: Dict[str, Any],
-        modes: Optional[List[str]] = None
+        modes: Optional[List[str]] = None, inst: Any = None
 ) -> Optional[Dict[str, np.ndarray]]:
     """(rjd, water, dry, airmass, mode) of each cleaned spectrum in the
     directory. `keys` are the instrument's header keywords, {KW_*: keyword
-    or list}, as its LBL class sets them.
+    or list}, as its LBL class sets them; `inst` reads the header through
+    that class (load_header_keys), agnostic of the file's format here,
+    using the instrument's own pattern (INPUT_FILE) to list the folder.
 
     `modes` filters on the instrument mode (KW_DRS_MODE): two modes of the same
     spectrograph are two instruments, and mixing them on one figure suggests
     a dispersion that is only the difference between the two.
     """
+    pattern = (str(inst.params['INPUT_FILE']) if inst is not None
+              and inst.params.get('INPUT_FILE') else '*')
+    flat_keys = []
+    for value in keys.values():
+        flat_keys += (value if isinstance(value, (list, tuple))
+                      else [value]) if value else []
     rows = []
-    for path in sorted(glob.glob(os.path.join(directory, '*.fits'))):
+    for path in sorted(glob.glob(os.path.join(directory, pattern))):
         try:
-            header = fits.getheader(path)
+            header = (inst.load_header_keys(path, flat_keys)
+                      if inst is not None else fits.getheader(path))
         except Exception:                                     # noqa: BLE001
             continue
         water = _first(header, keys.get('KW_TAU_H2O'))
@@ -269,7 +278,7 @@ def main(argv: Optional[List[str]] = None) -> None:
     keys = {name: inst.params[name] if name in inst.params else None
             for name in ('KW_TAU_H2O', 'KW_TAU_OTHERS', 'KW_BJD',
                          'KW_AIRMASS', 'KW_DRS_MODE')}
-    data = read_exponents(args.science, keys, modes)
+    data = read_exponents(args.science, keys, modes, inst=inst)
     if data is None:
         emsg = 'no spectrum carrying {0} in {1}'
         eargs = [keys['KW_TAU_H2O'], args.science]

@@ -100,11 +100,14 @@ def test_without_the_instrument_a_file_it_cannot_read_says_why(tmp_path):
     fig = figures.page_telluric(plt, table, "t", str(science), str(cleaned))
     assert fig is not None
     texts = [t.get_text() for ax in fig.axes for t in ax.texts]
-    assert any("not an ESO S2D file" in t for t in texts)
+    assert any("not given the instrument" in t for t in texts)
     plt.close(fig)
 
 
-def test_an_eso_s2d_file_is_read_as_before(tmp_path):
+def test_without_the_instrument_even_a_readable_file_is_refused(tmp_path):
+    """No instrument-shaped guessing left in the report: a file that
+    would have been a valid ESO S2D is refused exactly like any other,
+    since the report was not told what instrument made it."""
     science, cleaned, names, table = _tree(tmp_path)
     wave = np.vstack([np.linspace(645.0, 650.0, 400),
                       np.linspace(649.0, 654.0, 400)])
@@ -112,10 +115,15 @@ def test_an_eso_s2d_file_is_read_as_before(tmp_path):
     for name in names:
         _s2d(science / name, flux, wave)
         _s2d(cleaned / name, np.ones_like(flux), wave)
-    before, got, after = figures._telluric_pair(
-        str(science / names[0]), str(cleaned / names[0]))
-    assert np.allclose(got, wave) and np.allclose(before, flux)
+    try:
+        figures._telluric_pair(str(science / names[0]),
+                               str(cleaned / names[0]))
+        raised = False
+    except Exception:                                          # noqa: BLE001
+        raised = True
+    assert raised
     fig = figures.page_telluric(plt, table, "t", str(science), str(cleaned))
-    assert fig is not None and not any(
-        "cannot read" in t.get_text() for ax in fig.axes for t in ax.texts)
+    assert fig is not None and any(
+        "not given the instrument" in t.get_text()
+        for ax in fig.axes for t in ax.texts)
     plt.close(fig)

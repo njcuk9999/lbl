@@ -1060,6 +1060,18 @@ class Espadons(Instrument):
                       header=[header, flux_hdr, wave_hdr, blaze_hdr],
                       dtype=[None, 'image', 'image', 'image'])
 
+    def telluric_zero_point_figure(self, plt: Any, filename: str,
+                                   tapas_file: Optional[str] = None,
+                                   title: str = '') -> Any:
+        """
+        ESPaDOnS has no simultaneous reference (no FP, no drift): its
+        zero point is fitted directly on the tellurics of each exposure
+        (module-level telluric_figure, zero_point), and the report
+        draws that fit for the exposure of median SNR.
+        """
+        return telluric_figure(plt, filename, tapas_file=tapas_file,
+                               title=title)
+
     def mask_file(self, model_directory: str, mask_directory: str,
                   required: bool = True) -> str:
         """

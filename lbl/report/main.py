@@ -229,8 +229,10 @@ def make_report(data_dir: str, rdb_file: str, title: str,
         example = _zero_point_example(table, data_dir, science_dir)
         if example is not None:
             wanted.append(('Zero point from the tellurics, one exposure',
-                           lambda: _zero_point_figure(plt, example, data_dir,
-                                                      title)))
+                           lambda: _zero_point_figure(
+                               plt, example, data_dir, title,
+                               instrument=instrument,
+                               data_source=data_source)))
     # THE CONFIRMED PLANETS OF THE STAR WITH A PUBLISHED EPHEMERIS
     #   (ephemerides.yaml, PLANETS): their K fitted together at their period
     #   and time of conjunction, the known orbits held fixed
@@ -631,13 +633,18 @@ def _tapas_file(data_dir: str) -> Optional[str]:
     return path if os.path.exists(path) else None
 
 
-def _zero_point_figure(plt: Any, path: str, data_dir: str,
-                       title: str) -> Any:
-    """The telluric fit of one exposure (the instrument's own figure)"""
-    from lbl.instruments import espadons
-    return espadons.telluric_figure(plt, path,
-                                    tapas_file=_tapas_file(data_dir),
-                                    title=title)
+def _zero_point_figure(plt: Any, path: str, data_dir: str, title: str,
+                       instrument: Optional[str] = None,
+                       data_source: Optional[str] = None) -> Any:
+    """The telluric fit of one exposure (the instrument's own figure,
+    Instrument.telluric_zero_point_figure; None for an instrument with a
+    simultaneous reference, which never reaches this page)."""
+    if not instrument:
+        return None
+    from lbl.pca2d import readers
+    inst = readers.instrument(instrument, data_source)
+    return inst.telluric_zero_point_figure(
+        plt, path, tapas_file=_tapas_file(data_dir), title=title)
 
 
 def _activity_labels() -> Dict:

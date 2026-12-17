@@ -231,57 +231,79 @@ ANCILLARY = [
     ('median_flux', 'median flux'),
     ('mjdmid', 'time'),
 ]
-#: APERO's telluric-preclean water exponent, in the FluxA header, not the cube
-WATER_KEY = 'TLPEH2O'
+#: the label this row is shown under (every instrument's telluric-preclean
+#: water exponent is KW_TAU_H2O, read through its own class below)
+WATER_KEY = 'KW_TAU_H2O'
 
 
-def water_column(filenames: Sequence[Any],
-                 source_dir: Optional[str]) -> np.ndarray:
-    """TLPEH2O per exposure, read from the t.fits themselves.
+def water_column(filenames: Sequence[Any], source_dir: Optional[str],
+                 config: Optional[Dict[str, Any]] = None) -> np.ndarray:
+    """The telluric-preclean water exponent per exposure (KW_TAU_H2O of
+    the instrument's LBL class), read from the spectra themselves through
+    that class, not the cube.
 
-    NaN where the file is missing or the key absent, so a partial read shows as
-    gaps in one row rather than silently dropping exposures and shifting every
-    other correlation.
+    NaN where the file is missing, the instrument is not known (no
+    `config`), or the key absent, so a partial read shows as gaps in one
+    row rather than silently dropping exposures and shifting every other
+    correlation.
     """
     import os
-    from astropy.io import fits
 
     out = np.full(len(filenames), np.nan)
-    if not source_dir:
+    if not source_dir or not config:
         return out
+    try:
+        from .readers import profile_of
+        inst = profile_of(config)
+        key = inst.params['KW_TAU_H2O']
+    except Exception:                                         # noqa: BLE001
+        return out
+    if not key:
+        return out
+    keys = key if isinstance(key, (list, tuple)) else [key]
     for index_it, name in enumerate(filenames):
         path = os.path.join(source_dir, os.path.basename(str(name)))
         if not os.path.exists(path):
             continue
         try:
-            with fits.open(path) as hdulist:
-                for hdu in hdulist:
-                    value = hdu.header.get(WATER_KEY)
-                    if value is not None:
-                        out[index_it] = float(value)
-                        break
+            header = inst.load_header_keys(path, keys)
+            for candidate in keys:
+                value = header.get(candidate)
+                if value is not None:
+                    out[index_it] = float(value)
+                    break
         except Exception:                                     # noqa: BLE001
             continue
     return out
 
 
-def source_directory(cube_path: str) -> Optional[str]:
-    """Where the t.fits behind a cube live, per the config the build copied in.
-
-    The cube stage drops the config it used into the cache directory, so the
-    fit can recover the source folder without being told twice. Returns None if
-    the file is absent, in which case the water row is simply omitted rather
-    than the whole matrix failing.
-    """
+def _source_config(cube_path: str) -> Optional[Dict[str, Any]]:
+    """The configuration the cube stage dropped into its cache directory,
+    so anything downstream can recover the source folder and the
+    instrument without being told twice. None if the file is absent."""
     import os
 
     path = os.path.join(cube_path, 'cube_config.yaml')
     if not os.path.isdir(cube_path) or not os.path.exists(path):
         return None
     try:
-        from .config import read_yaml, spectra_dir
+        from .config import read_yaml
         with open(path, encoding='utf-8') as handle:
-            cfg = read_yaml(handle) or {}
+            return read_yaml(handle) or {}
+    except Exception:                                         # noqa: BLE001
+        return None
+
+
+def source_directory(cube_path: str) -> Optional[str]:
+    """Where the t.fits behind a cube live, per the config the build copied
+    in (_source_config). Returns None if the file is absent, in which case
+    the water row is simply omitted rather than the whole matrix failing.
+    """
+    cfg = _source_config(cube_path)
+    if cfg is None:
+        return None
+    try:
+        from .config import spectra_dir
         # the object's own folder: input.directory is the root it hangs from,
         # and a lookup in the root found no file, so no water row, on every
         # run since the root and the object were split
@@ -294,9 +316,16 @@ def source_directory(cube_path: str) -> Optional[str]:
 
 def ancillary_table(
         meta: Any, filenames: Sequence[Any],
-        source_dir: Optional[str] = None
+        source_dir: Optional[str] = None,
+        cube_path: Optional[str] = None
 ) -> Tuple[List[str], np.ndarray]:
-    """(labels, values) for every ancillary quantity that varies."""
+    """(labels, values) for every ancillary quantity that varies.
+
+    `cube_path` is the cube's cache directory, read again for its own
+    config (_source_config) to know the instrument the water row needs;
+    None (the figure that has no cube of its own, only a fit) simply
+    omits that row.
+    """
     import os
 
     labels, values = [], []
@@ -313,7 +342,8 @@ def ancillary_table(
             if np.isfinite(col).sum() > 10 and np.nanstd(col) > 0:
                 labels.append(label)
                 values.append(col)
-    water = water_column(filenames, source_dir)
+    config = _source_config(cube_path) if cube_path else None
+    water = water_column(filenames, source_dir, config)
     if np.isfinite(water).sum() > 10:
         labels.append('water ({0})'.format(WATER_KEY))
         values.append(water)

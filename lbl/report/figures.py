@@ -683,28 +683,19 @@ def _telluric_pair(raw: str, clean: str, instrument: Optional[str] = None,
     """(flux before, wavelength in nm, flux after) of a spectrum and its
     telluric-cleaned copy, each (orders, pixels).
 
-    Read by the instrument's LBL class when it is named (lbl.pca2d.readers,
-    which reads every instrument PCA2D does); otherwise as an ESO S2D file
-    (flux in extension 1, wavelength in Angstrom in extension 4), the one
-    layout this page knew. Raises with the reason when neither fits.
+    Read by the instrument's LBL class (lbl.pca2d.readers, agnostic of
+    the instrument: load_science_file/get_wave_solution, whatever its
+    format is), never by a format this page would have to guess itself.
+    Raises when the report was not given the instrument to read it by.
     """
-    from astropy.io import fits
-
-    if instrument:
-        from lbl.pca2d import readers
-        before = readers.read(raw, instrument, data_source)
-        after = readers.read(clean, instrument, data_source)
-        return (np.atleast_2d(before['flux']), np.atleast_2d(before['wave']),
-                np.atleast_2d(after['flux']))
-    with fits.open(raw) as hdul:
-        not_eso = len(hdul) < 5 or np.ndim(hdul[1].data) != 2
-        if not_eso or np.shape(hdul[4].data) != np.shape(hdul[1].data):
-            raise LblException('not an ESO S2D file (flux in extension 1,'
-                               ' its wavelength in 4), and the report was'
-                               ' not given the instrument to read it by')
-        before = hdul[1].data.astype(float)
-        wave = hdul[4].data.astype(float) / 10.0
-    return before, wave, fits.getdata(clean, 1).astype(float)
+    if not instrument:
+        raise LblException('the report was not given the instrument to'
+                           ' read this spectrum by')
+    from lbl.pca2d import readers
+    before = readers.read(raw, instrument, data_source)
+    after = readers.read(clean, instrument, data_source)
+    return (np.atleast_2d(before['flux']), np.atleast_2d(before['wave']),
+            np.atleast_2d(after['flux']))
 
 
 def page_telluric(plt: Any, table: Dict[str, Any], title: str,
@@ -719,9 +710,9 @@ def page_telluric(plt: Any, table: Dict[str, Any], title: str,
     `which` picks the column that ranks the epochs: water or dry. One epoch
     from each end and one from the middle, rather than one at random, which
     would not say whether the hard case comes out right. The spectra are
-    read by the instrument's class when `instrument` (and `data_source`)
-    name it, as ESO S2D files otherwise (_telluric_pair); a spectrum that
-    cannot be read says why in its panel.
+    read by the instrument's class (`instrument`, `data_source`;
+    _telluric_pair); a spectrum that cannot be read, or whose instrument
+    was not given, says why in its panel.
     """
     column = S.WATER if which == 'water' else S.DRY
     if column not in table:

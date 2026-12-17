@@ -1394,6 +1394,27 @@ class Instrument:
         out.writeto(outpath, overwrite=True)
         out.close()
 
+    def telluric_zero_point_figure(self, plt: Any, filename: str,
+                                   tapas_file: Optional[str] = None,
+                                   title: str = '') -> Any:
+        """
+        The zero point from the tellurics of one exposure, drawn: the
+        report's own diagnostic for an instrument with no simultaneous
+        reference (no FP, no drift), fitting a velocity directly on the
+        telluric lines of that exposure. None (the default): this
+        instrument has a simultaneous reference and never needed this
+        page; an instrument without one (ESPaDOnS) overrides it.
+
+        :param plt: matplotlib.pyplot, already imported by the caller
+        :param filename: str, the exposure to fit
+        :param tapas_file: str, the TAPAS model to fit against
+        :param title: str, the page's title
+
+        :return: the figure, or None
+        """
+        _ = plt, filename, tapas_file, title
+        return None
+
     def get_mask_systemic_vel(self, mask_file: str) -> float:
         """
         Get the systemic velocity in m/s of the mask
