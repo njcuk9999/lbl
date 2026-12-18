@@ -45,10 +45,10 @@ INSTRUMENTS = [
                'sophie',
                'coralie',
                'expres',
-               'harpsn_essp',
-               'harps_essp',
-               'expres_essp',
-               'neid_essp',
+               # 'harpsn_essp',
+               # 'harps_essp',
+               # 'expres_essp',
+               # 'neid_essp',
                ]
 
 # define global params to override
