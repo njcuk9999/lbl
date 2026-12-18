@@ -162,9 +162,17 @@ def main(runparams: dict):
                     'planets (known=True), but PLANETS is off: the template '
                     'does not follow known orbits, and these are not used')
     if found:
+        # the run's instrument names the spectra linked into <object>_inj
+        #   (its INPUT_FILE, the class's or the wrap's), as LBL's recipes
+        #   will read them
+        inst = wrap_steps.instrument_of(
+            keyword_args, ['INSTRUMENT', 'DATA_SOURCE', 'DATA_TYPE',
+                           'INPUT_FILE'],
+            instrument=instrument, data_source=data_source,
+            data_type='SCIENCE')
         object_sciences, object_comparisons = injection.inject(
             data_dir, runparams.get('SCIENCE_SUBDIR', 'science'),
-            object_sciences, object_comparisons, data_types, found,
+            object_sciences, object_comparisons, data_types, found, inst,
             log_info=log.info, log_warning=log.warning)
     # -------------------------------------------------------------------------
     # mark the expected length if a list

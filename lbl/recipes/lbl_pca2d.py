@@ -883,24 +883,30 @@ def correct(instrument, data_dir, objects, comparisons, data_source, pca2d,
         from lbl.pca2d.config import instrument_layer
         switches['n_earth'] = int(instrument_layer(
             instrument, data_source)['twoframe']['n_earth'])
-    # NO INPUT_FILE IN THE WRAP: the files LBL read (all of the folder's)
-    #   tell PCA2D which they are, rather than its default for the
-    #   instrument, which is one data source's
+    # NO INPUT_FILE IN THE WRAP: the files LBL read (the folder's spectra,
+    #   as the instrument names them: its INPUT_FILE, never every file of
+    #   the folder, where an injection test's record sits too) tell PCA2D
+    #   which they are, rather than its default for the instrument, which
+    #   is one data source's
     if input_file in GENERIC_INPUT:
-        found = [file_path for name in objects for file_path in input_files(
-            os.path.join(science_root, name), input_file)]
-        guessed = files_pattern(found)
+        from lbl.pca2d import readers
+        inst = readers.profile(instrument, data_source)
+        files = {name: inst.spectrum_files(os.path.join(science_root, name))
+                 for name in objects}
+        guessed = files_pattern([path for name in objects
+                                 for path in files[name]])
         if guessed:
             msg = ('PCA2D: no INPUT_FILE given; the spectra of {0} are'
                    ' read as {1}, the end their names share')
             margs = [', '.join(objects), guessed]
             log(msg.format(*margs), 'info')
             input_file = guessed
+    if input_file not in GENERIC_INPUT:
+        files = {name: input_files(os.path.join(science_root, name),
+                                   input_file) for name in objects}
     block = request_block(overrides, instrument, data_source, input_file)
     os.makedirs(work, exist_ok=True)
 
-    files = {name: input_files(os.path.join(science_root, name), input_file)
-             for name in objects}
     orbits = {name: object_orbits(name, files[name], data_dir, log)
               for name in objects} if planets else dict()
     # the star frame's velocities: those the object's own template measured

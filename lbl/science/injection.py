@@ -528,10 +528,12 @@ def _same_file(source: str, target: str) -> bool:
         one.st_size == two.st_size and int(one.st_mtime) == int(two.st_mtime))
 
 
-def prepare(science_root: str, star: str, found: List[Dict], log=None):
+def prepare(science_root: str, star: str, found: List[Dict], inst,
+            log=None):
     """
-    The injected object of a star: science/<star>_inj, one link per file of
-    science/<star> (kept in step with it), and its record. Returns (name,
+    The injected object of a star: science/<star>_inj, one link per spectrum
+    of science/<star> as the instrument names them (inst.spectrum_files, its
+    INPUT_FILE; kept in step with it), and its record. Returns (name,
     previous): the injected object's name, and the signals it held before,
     None when it held none (the caller then puts aside what LBL made from
     it, made with other signals or none).
@@ -539,6 +541,7 @@ def prepare(science_root: str, star: str, found: List[Dict], log=None):
     :param science_root: str, DATA_DIR/science
     :param star: str, the object
     :param found: list of dict, signals()
+    :param inst: Instrument, the run's (its spectra's names)
     :param log: a function(message) that says what was done, or None
 
     :return: tuple (str, list of dict or None)
@@ -556,9 +559,12 @@ def prepare(science_root: str, star: str, found: List[Dict], log=None):
     os.makedirs(target, exist_ok=True)
     previous = read(target) if os.path.exists(
         os.path.join(target, RECORD)) else None
-    files = sorted(entry for entry in os.listdir(source)
-                   if not entry.startswith('.') and entry != RECORD
-                   and os.path.isfile(os.path.join(source, entry)))
+    files = [os.path.basename(path) for path in inst.spectrum_files(source)]
+    if not files:
+        emsg = ('no spectra in {0} named as {1} names them (INPUT_FILE'
+               ' {2!r}): nothing to inject into')
+        eargs = [source, type(inst).__name__, inst.params['INPUT_FILE']]
+        raise _error(emsg.format(*eargs))
     wanted = set(files)
     removed = 0
     for entry in os.listdir(target):
@@ -631,7 +637,7 @@ def put_aside(data_dir: str, name: str, science_subdir: str, previous,
 
 
 def inject(data_dir: str, science_subdir: str, object_sciences: list,
-          object_comparisons, data_types, found: list,
+          object_comparisons, data_types, found: list, inst,
           log_info=None, log_warning=None) -> tuple:
     """The injection test's objects: each science object's <object>_inj
     made (prepare), and the run's names moved to them:
@@ -644,6 +650,8 @@ def inject(data_dir: str, science_subdir: str, object_sciences: list,
     it may be reused; PCA2D makes its correction again by itself (the
     signals are in its request).
 
+    :param inst: Instrument, the run's: which files of a science folder are
+                 its spectra (prepare)
     :param log_info: a function(message), prepare()'s own, or None
     :param log_warning: a function(message), put_aside()'s own, or None
     """
@@ -655,7 +663,7 @@ def inject(data_dir: str, science_subdir: str, object_sciences: list,
                                            iteration=num, length=count)
         if data_type != 'SCIENCE':
             continue
-        name, previous = prepare(science_root, objname, found,
+        name, previous = prepare(science_root, objname, found, inst,
                                  log=log_info)
         renamed[objname] = name
         if previous != found:

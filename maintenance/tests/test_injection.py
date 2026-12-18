@@ -32,6 +32,7 @@ class Fake(Instrument):
         self.params['SCIENCE_SUBDIR'] = 'science'
         self.params['OBJECT_SCIENCE'] = objname
         self.params['DATA_TYPE'] = data_type
+        self.params['INPUT_FILE'] = '*.fits'
 
     def get_berv(self, sci_hdr):
         return 12000.0
@@ -135,11 +136,14 @@ def test_pca2d_reads_the_injection(tmp_path):
 def test_the_injected_folder(tmp_path):
     science = tmp_path / 'science'
     (science / 'STAR').mkdir(parents=True)
-    for name in ('a.fits', 'b.fits'):
+    # notes.txt is not a spectrum: the instrument's INPUT_FILE (*.fits)
+    #   does not name it, and it is not linked
+    for name in ('a.fits', 'b.fits', 'notes.txt'):
         (science / 'STAR' / name).write_text(name)
+    inst = Fake(tmp_path, 'STAR')
     found = injection.signals(dict(k=5.0, period=8.0))
     said = []
-    name, previous = injection.prepare(str(science), 'STAR', found,
+    name, previous = injection.prepare(str(science), 'STAR', found, inst,
                                        log=said.append)
     assert name == 'STAR_inj' and previous is None
     target = science / 'STAR_inj'
@@ -148,14 +152,40 @@ def test_the_injected_folder(tmp_path):
     assert (target / 'a.fits').read_text() == 'a.fits'
     assert injection.read(str(target)) == found
     assert 'K = 5 m/s, P = 8 d, phase 0' in said[0]
+    # the injected folder's spectra, as the instrument names them: never
+    #   the record beside them
+    assert [os.path.basename(path) for path in inst.spectrum_files(
+        str(target))] == ['a.fits', 'b.fits']
     # again: the same signals; a spectrum gone from the star goes from it
     os.remove(science / 'STAR' / 'b.fits')
-    name, previous = injection.prepare(str(science), 'STAR', found)
+    name, previous = injection.prepare(str(science), 'STAR', found, inst)
     assert previous == found
     assert sorted(os.listdir(target)) == ['a.fits', injection.RECORD]
     # an injected object is not injected again
     with pytest.raises(base_classes.LblException):
-        injection.prepare(str(science), 'STAR_inj', found)
+        injection.prepare(str(science), 'STAR_inj', found, inst)
+
+
+def test_no_spectra_to_inject_into(tmp_path):
+    science = tmp_path / 'science'
+    (science / 'STAR').mkdir(parents=True)
+    (science / 'STAR' / 'a.hd5').write_text('a')
+    found = injection.signals(dict(k=5.0, period=8.0))
+    with pytest.raises(injection.InjectionError, match='no spectra'):
+        injection.prepare(str(science), 'STAR', found,
+                          Fake(tmp_path, 'STAR'))
+
+
+def test_spectrum_files_never_include_the_record(tmp_path):
+    folder = tmp_path / 'STAR_inj'
+    folder.mkdir()
+    for name in ('a.fits', injection.RECORD):
+        (folder / name).write_text(name)
+    inst = Fake(tmp_path, 'STAR_inj')
+    # a wrap whose INPUT_FILE says nothing (*) still lists the spectra only
+    inst.params['INPUT_FILE'] = '*'
+    assert [os.path.basename(path) for path in inst.spectrum_files(
+        str(folder))] == ['a.fits']
 
 
 def test_the_wrap_measures_the_injected_objects(tmp_path, monkeypatch):

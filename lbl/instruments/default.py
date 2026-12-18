@@ -1436,6 +1436,24 @@ class Instrument:
         _ = directory
         raise self._not_implemented('science_files')
 
+    def spectrum_files(self, directory: str) -> List[str]:
+        """
+        The spectra of a folder as this instrument names them: the files
+        matching its INPUT_FILE (the class's own, or the wrap's), the
+        pattern every science_files globs. Unlike science_files, any folder
+        (not only OBJECT_SCIENCE's), and an empty list when none match.
+        Never every file of the folder: an injection test's record
+        (lbl.science.injection.RECORD) sits beside the spectra
+
+        :param directory: str, the folder
+
+        :return: list of str, the sorted absolute paths of its spectra
+        """
+        pattern = os.path.basename(str(self.params['INPUT_FILE'] or '*'))
+        paths = glob.glob(os.path.join(os.path.abspath(directory), pattern))
+        return sorted(path for path in paths if os.path.isfile(path)
+                      and os.path.basename(path) != injection.RECORD)
+
     def sort_science_files(self, science_files: List[str]) -> List[str]:
         """
         Sort science files (instrument specific)

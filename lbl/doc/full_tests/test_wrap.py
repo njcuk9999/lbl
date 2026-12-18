@@ -30,7 +30,7 @@ TEST_PATH = '/scratch3/lbl/data/test/'
 # A single instrument (--instruments one_name) always runs directly, with
 # its output live on the console, never through this. Overridden with
 # --ncores on the command line.
-NCORES = 4
+NCORES = 10
 
 # define which instruments to test (using functions in this module)
 INSTRUMENTS = [
@@ -860,9 +860,9 @@ def main():
         return
     # several instruments: one subprocess each, up to --ncores at a time, so
     # a slow one (PCA2D on a large domain) does not hold up the others and
-    # a crash in one does not stop the rest
-    log_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                           'test_wrap_logs')
+    # a crash in one does not stop the rest. Logs go beside the test data
+    # (TEST_PATH), never into the repository
+    log_dir = os.path.join(TEST_PATH, 'test_wrap_logs')
     os.makedirs(log_dir, exist_ok=True)
     workers = max(1, min(args.ncores, len(instruments)))
     msg = 'running {0} instruments, {1} at a time; logs in {2}'

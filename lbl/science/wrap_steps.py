@@ -118,19 +118,33 @@ def tc_comparison(runparams: dict, data_dir: str, instrument: str,
     raise LblException(emsg.format(*eargs))
 
 
+def instrument_of(keyword_args: dict, argnames: list, **kwargs):
+    """The instrument class a recipe of the wrap would load, with the wrap's
+    parameters (keyword_args: those LBL knows, others left out) and kwargs
+    (INSTRUMENT, DATA_SOURCE, ...) over them, as every recipe loads it
+    (select.parse_args, select.load_instrument), the command line not read
+
+    :param keyword_args: dict, the wrap's parameters for the recipes
+    :param argnames: list of str, the recipe's arguments (select.parse_args)
+
+    :return: Instrument
+    """
+    from lbl.core import parameters
+    names = {key.upper() for key in parameters.params}
+    args = select.parse_args(argnames,
+                             dict({k: v for k, v in keyword_args.items()
+                                   if k.upper() in names}, **kwargs),
+                             '', parse=False)
+    return select.load_instrument(args)
+
+
 def missing_for_compute(keyword_args, **kwargs):
     """What lbl_compute will look for and not find: the templates of the
     science object and of the comparison (a vetted one is fetched by
     lbl_compute itself) and the comparison's mask, by the paths LBL's
     instrument class gives them, as lbl_compute's own setup asks them.
     ([objects whose template is missing], whether the mask is)."""
-    from lbl.core import parameters
-    names = {key.upper() for key in parameters.params}
-    args = select.parse_args(lbl_compute.ARGS_COMPUTE,
-                             dict({k: v for k, v in keyword_args.items()
-                                   if k.upper() in names}, **kwargs),
-                             '', parse=False)
-    inst = select.load_instrument(args)
+    inst = instrument_of(keyword_args, lbl_compute.ARGS_COMPUTE, **kwargs)
     data_dir = inst.params['DATA_DIR']
     template_dir = os.path.join(data_dir, inst.params['TEMPLATE_SUBDIR'])
     mask_dir = os.path.join(data_dir, inst.params['MASK_SUBDIR'])
